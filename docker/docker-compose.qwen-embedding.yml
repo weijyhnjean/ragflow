@@ -1,0 +1,72 @@
+# Qwen3-Embedding-4B served via vLLM's OpenAI-compatible embeddings API —
+# additive file, does NOT modify the official docker-compose.yml /
+# docker-compose-base.yml. Separate from and additional to the existing
+# Ollama nomic-embed-text placeholder (docker-compose.embedding.yml) - both
+# can be registered as RAGFlow model providers side by side.
+#
+# GPU: uses the same nvcr.io/nvidia/vllm image already proven working on
+# this host's NVIDIA GB10 (see qwen3vl-serve, a separate/unrelated
+# pre-existing chat+vision service on host port 8001 - NOT touched by this
+# file). --gpu-memory-utilization 0.15 (~18GB of this host's 121.6GB
+# unified memory budget) comfortably covers this model's ~8GB bf16 weights
+# plus embedding-task KV cache/activation headroom, verified empirically
+# after first startup (see reports/ for the verification record) rather
+# than assumed - qwen3vl-serve's own tuning history on this same host
+# showed too-low a value crash-loops instead of degrading gracefully.
+#
+# Persistence: HF_HOME is bind-mounted to a host directory, so the model
+# (auto-downloaded from Hugging Face on first `vllm serve` invocation, same
+# pattern as qwen3vl-serve's own first-run download) survives container
+# recreation/restart without re-downloading.
+#
+# Usage (from this docker/ directory):
+#   docker compose -f docker-compose.yml -f docker-compose.opendataloader.yml -f docker-compose.embedding.yml -f docker-compose.qwen-embedding.yml --profile cpu up -d
+services:
+  qwen-embed-serve:
+    image: nvcr.io/nvidia/vllm:26.03.post1-py3
+    container_name: qwen-embed-serve
+    restart: unless-stopped
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - vllm
+      - serve
+      - Qwen/Qwen3-Embedding-4B
+      - --served-model-name
+      - Qwen3-Embedding-4B
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --runner
+      - pooling
+      - --convert
+      - embed
+      - --gpu-memory-utilization
+      - "0.15"
+      - --max-model-len
+      - "8192"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - HF_HOME=/root/.cache/huggingface
+    expose:
+      - "8000"
+    networks:
+      - ragflow
+    volumes:
+      - /opt/rag-stack/data/models/qwen3-embedding-4b:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 20s
+      timeout: 10s
+      start_period: 300s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
