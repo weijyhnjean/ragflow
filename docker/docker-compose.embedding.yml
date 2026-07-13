@@ -1,0 +1,36 @@
+# Minimal local embedding service — this host had NO embedding model running
+# prior to this deployment (only a chat/vision vLLM instance on port 8001).
+# RAGFlow's dataset-creation API hard-requires a bound embedding model, so a
+# small local one is needed to validate the OpenDataLoader -> chunk -> embed
+# -> index -> retrieve pipeline end to end.
+#
+# Ollama was chosen over RAGFlow's own TEI profile because
+# infiniflow/text-embeddings-inference:cpu-1.8 is amd64-only (verified via
+# `docker manifest inspect --verbose`) and this host is aarch64. Ollama
+# publishes an official arm64 image and this is explicitly a small
+# (~274MB), swappable placeholder — the real embedding model choice for
+# production is an open decision, see models-next-step.md.
+#
+# Usage: docker compose -f docker-compose.yml -f docker-compose.opendataloader.yml -f docker-compose.embedding.yml --profile cpu up -d
+services:
+  ollama:
+    image: ollama/ollama:0.31.2
+    container_name: ollama
+    restart: unless-stopped
+    expose:
+      - "11434"
+    networks:
+      - ragflow
+    volumes:
+      - /opt/rag-stack/data/models/ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 4g
