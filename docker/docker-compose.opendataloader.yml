@@ -1,0 +1,49 @@
+# OpenDataLoader adapter service — additive file, does NOT modify the
+# official docker-compose.yml / docker-compose-base.yml.
+#
+# Usage (from this docker/ directory):
+#   docker compose -f docker-compose.yml -f docker-compose.opendataloader.yml --profile cpu up -d
+#
+# The service joins the same 'ragflow' network that docker-compose-base.yml
+# already declares. No host port is published (`expose` only) — it is
+# reachable exclusively from other containers on that network, i.e. only the
+# RAGFlow containers that are also attached to it.
+services:
+  opendataloader-api:
+    image: local/opendataloader-api:2.4.7
+    container_name: opendataloader-api
+    restart: unless-stopped
+    expose:
+      - "8000"
+    networks:
+      - ragflow
+    environment:
+      - ADAPTER_API_KEY=${OPENDATALOADER_API_KEY}
+      - MAX_PDF_SIZE_MB=${ODL_MAX_PDF_SIZE_MB:-200}
+      - PARSE_TIMEOUT_SECONDS=${ODL_PARSE_TIMEOUT_SECONDS:-570}
+      - TEMP_DIR=/data/tmp
+      - KEEP_TEMP_FILES=${ODL_KEEP_TEMP_FILES:-false}
+      - LOG_LEVEL=${ODL_LOG_LEVEL:-INFO}
+      # Only meaningful when the `hybrid` compose profile is also up
+      # (docker-compose.hybrid.yml). Empty/unset -> hybrid requests get a
+      # clean 503, never a hang or a silent fallback.
+      - HYBRID_URL=${ODL_HYBRID_URL:-http://opendataloader-hybrid:5002}
+      - HYBRID_TIMEOUT_MS=${ODL_HYBRID_TIMEOUT_MS:-540000}
+    volumes:
+      - /opt/rag-stack/data/temporary/opendataloader:/data/tmp
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 10s
+      start_period: 20s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 4g
+        reservations:
+          cpus: "0.5"
+          memory: 512m
+    security_opt:
+      - no-new-privileges:true

@@ -1,0 +1,32 @@
+# OpenDataLoader Hybrid AI backend (docling-fast), profile: hybrid.
+# Independently stoppable from the Standard-mode adapter (docker-compose.opendataloader.yml).
+# Not started by default — only via `--profile hybrid` or explicit `up ollama-hybrid`.
+#
+# Resource posture: this host has very little free RAM (a pre-existing,
+# unrelated GPU workload — qwen3vl-serve — uses most of the unified
+# memory). mem_limit == memswap_limit disables additional swap for this
+# container specifically, so if it exceeds the limit it gets OOM-killed
+# cleanly by cgroups rather than dragging the whole host (and other
+# containers/processes) into swap thrashing.
+services:
+  opendataloader-hybrid:
+    image: local/opendataloader-hybrid:2.4.7
+    container_name: opendataloader-hybrid
+    profiles:
+      - hybrid
+    restart: "no"
+    expose:
+      - "5002"
+    networks:
+      - ragflow
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5002/health"]
+      interval: 20s
+      timeout: 10s
+      start_period: 180s
+      retries: 3
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 4
+    security_opt:
+      - no-new-privileges:true
