@@ -154,6 +154,11 @@ web_modules/
 .env.production.local
 .env.local
 
+# docker/.env is tracked upstream as a placeholder-password template, but
+# this deployment's copy carries real generated secrets (Elasticsearch/
+# MySQL/MinIO/Redis passwords, OpenDataLoader API key) - never commit it.
+docker/.env
+
 # parcel-bundler cache (https://parceljs.org/)
 .cache
 .parcel-cache
