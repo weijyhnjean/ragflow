@@ -134,6 +134,56 @@ def test_glm_thinking_maps_to_zhipu_payload():
     assert gen_conf["thinking"] == {"type": "enabled"}
 
 
+def test_deepseek_v4_uses_system_disabled_default():
+    gen_conf, kwargs = _apply_model_family_policies(
+        "deepseek-v4-flash",
+        backend="base",
+        gen_conf={"temperature": 0.2},
+        request_kwargs={},
+    )
+
+    assert gen_conf == {"temperature": 0.2}
+    assert kwargs["extra_body"]["thinking"] == {"type": "disabled"}
+
+
+def test_deepseek_v4_pro_also_matches():
+    gen_conf, kwargs = _apply_model_family_policies(
+        "deepseek-v4-pro",
+        backend="base",
+        gen_conf={},
+        request_kwargs={},
+    )
+
+    assert kwargs["extra_body"]["thinking"] == {"type": "disabled"}
+
+
+def test_deepseek_v4_can_enable_thinking_explicitly():
+    gen_conf, kwargs = _apply_model_family_policies(
+        "deepseek-v4-flash",
+        backend="base",
+        gen_conf={"thinking": "enabled", "temperature": 0.2},
+        request_kwargs={"extra_body": {"seed": 1}},
+    )
+
+    assert gen_conf == {"temperature": 0.2}
+    assert kwargs["extra_body"] == {"seed": 1, "thinking": {"type": "enabled"}}
+
+
+def test_deepseek_v3_is_not_affected_by_v4_thinking_policy():
+    # deepseek-chat/deepseek-reasoner (V3/R1) use separate model-name-based
+    # endpoints for reasoning, not a request-time toggle - this policy is
+    # V4-specific and must not fire for older DeepSeek models.
+    gen_conf, kwargs = _apply_model_family_policies(
+        "deepseek-chat",
+        backend="base",
+        gen_conf={},
+        request_kwargs={},
+    )
+
+    assert "extra_body" not in kwargs
+    assert gen_conf == {}
+
+
 def test_litellm_provider_body_fields_move_to_extra_body_before_drop_params():
     completion_args = {
         "model": "kimi-latest",

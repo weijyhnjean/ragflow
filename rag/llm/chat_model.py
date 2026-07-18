@@ -158,6 +158,21 @@ def _apply_model_family_policies(
         else:
             _merge_extra_body(sanitized_kwargs, {"enable_thinking": enable_thinking})
 
+    # DeepSeek V4 reasons by default (unlike V3/R1's separate deepseek-reasoner
+    # endpoint, V4 always emits reasoning_content unless told not to) - burns
+    # the whole token budget on <think> and returns empty content for the
+    # short, structured extraction prompts RAGFlow's internal keyword/
+    # question/metadata/graphrag calls use. Confirmed against the live API:
+    # `{"thinking": {"type": "disabled"}}` at the request body root turns it
+    # off (same shape DeepSeek's docs/SDK already use for Moonshot/ZHIPU
+    # below - not a RAGFlow-invented convention). Keeps RAGFlow's system
+    # default of disabling thinking unless explicitly overridden, same as
+    # Qwen3 above.
+    elif "deepseek-v4" in model_name_lower:
+        _pop_thinking_controls()
+        effective_thinking_type = thinking_type or "disabled"
+        _merge_extra_body(sanitized_kwargs, {"thinking": {"type": effective_thinking_type}})
+
     if backend == "base":
         return sanitized_gen_conf, sanitized_kwargs
 
