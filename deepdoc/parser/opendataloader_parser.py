@@ -8,7 +8,7 @@ from enum import Enum
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Optional
 
 import pdfplumber
 import requests
@@ -81,17 +81,6 @@ def _bbox_from_element(el: dict) -> Optional[_BBox]:
     return _BBox(page_no=page_no, x0=x0, y0=y0, x1=x1, y1=y1)
 
 
-def _iter_elements(node: Any) -> Iterable[dict]:
-    if isinstance(node, dict):
-        if "type" in node and ("content" in node or "text" in node or "cells" in node):
-            yield node
-        for v in node.values():
-            yield from _iter_elements(v)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _iter_elements(item)
-
-
 def _element_text(el: dict) -> str:
     content = el.get("content")
     if isinstance(content, str):
@@ -118,6 +107,54 @@ def _element_html(el: dict) -> str:
         if isinstance(v, str) and v.strip():
             return v
     return ""
+
+
+def _table_cell_text(cell: dict) -> str:
+    parts = []
+    for kid in cell.get("kids", []) or []:
+        if not isinstance(kid, dict):
+            continue
+        t = _element_text(kid).strip()
+        if t:
+            parts.append(t)
+    return " ".join(parts)
+
+
+def _table_html(el: dict) -> str:
+    """Render an OpenDataLoader table element (type=="table", with nested
+    rows -> cells -> kids) as an HTML <table>. Falls back to an explicit
+    html/html_content key if the backend supplied one, or to whatever flat
+    text can be scraped when neither is present.
+    """
+    html = _element_html(el)
+    if html:
+        return html
+
+    rows = el.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return _element_text(el)
+
+    def esc(s: str) -> str:
+        return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    html_rows = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        html_cells = []
+        for cell in row.get("cells", []) or []:
+            if not isinstance(cell, dict):
+                continue
+            attrs = ""
+            rs = cell.get("row span", 1)
+            cs = cell.get("column span", 1)
+            if isinstance(rs, (int, float)) and rs > 1:
+                attrs += f' rowspan="{int(rs)}"'
+            if isinstance(cs, (int, float)) and cs > 1:
+                attrs += f' colspan="{int(cs)}"'
+            html_cells.append(f"<td{attrs}>{esc(_table_cell_text(cell))}</td>")
+        html_rows.append("<tr>" + "".join(html_cells) + "</tr>")
+    return "<table>" + "".join(html_rows) + "</table>"
 
 
 class OpenDataLoaderParser(RAGFlowPdfParser):
@@ -280,39 +317,66 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
     def _transfer_from_json(self, root: Any, parse_method: str):
         sections: list[tuple[str, ...]] = []
         tables: list = []
-        for el in _iter_elements(root):
-            el_type = self._classify(el.get("type", ""))
-            bbox = _bbox_from_element(el)
-            tag = self._make_line_tag(bbox) if bbox else ""
-
-            if el_type == OpenDataLoaderContentType.TABLE.value:
-                html = _element_html(el) or _element_text(el)
-                img = None
-                positions = ""
-                if bbox:
-                    img, positions = self._cropout_region(bbox)
-                tables.append(((img, html), positions if positions else ""))
-                continue
-
-            if el_type == OpenDataLoaderContentType.IMAGE.value:
-                img = None
-                positions = ""
-                if bbox:
-                    img, positions = self._cropout_region(bbox)
-                caption = _element_text(el)
-                tables.append(((img, [caption] if caption else [""]), positions if positions else ""))
-                continue
-
-            text = _element_text(el).strip()
-            if not text:
-                continue
-            if parse_method in {"manual", "pipeline"}:
-                sections.append((text, el_type, tag))
-            elif parse_method == "paper":
-                sections.append((text + tag, el_type))
-            else:
-                sections.append((text, tag))
+        self._walk_json(root, sections, tables, parse_method)
         return sections, tables
+
+    def _walk_json(self, node: Any, sections: list, tables: list, parse_method: str) -> None:
+        """Recursively walk the OpenDataLoader JSON tree.
+
+        Table and image elements are consumed whole - their own nested
+        rows/cells/kids are NOT walked further - so a table's content is
+        emitted exactly once, as a single HTML table, instead of once per
+        row (via the "cells" fallback in _element_text) AND again once per
+        cell paragraph (via recursing into cell["kids"]). That double-count
+        used to inflate a table-heavy document's section count by roughly
+        rows+cells extra entries, with tables never actually classified as
+        tables (any "table row"/"table cell" node just fell through as
+        generic text) - see samples/pdf/*FaultAndAlarm* for a document
+        dense enough (144 tables, 7000+ cells) for this to blow the
+        chunking pipeline's memory budget.
+        """
+        if isinstance(node, list):
+            for item in node:
+                self._walk_json(item, sections, tables, parse_method)
+            return
+        if not isinstance(node, dict):
+            return
+
+        raw_type = (node.get("type") or "").lower()
+        el_type = self._classify(raw_type)
+        bbox = _bbox_from_element(node)
+
+        if raw_type in _TABLE_TYPES:
+            html = _table_html(node)
+            img = None
+            positions = ""
+            if bbox:
+                img, positions = self._cropout_region(bbox)
+            tables.append(((img, html), positions if positions else ""))
+            return  # table content fully captured above - do not descend
+
+        if raw_type in _IMAGE_TYPES:
+            img = None
+            positions = ""
+            if bbox:
+                img, positions = self._cropout_region(bbox)
+            caption = _element_text(node)
+            tables.append(((img, [caption] if caption else [""]), positions if positions else ""))
+            return  # images are leaves - nothing further to walk
+
+        if "content" in node or "text" in node or "cells" in node:
+            tag = self._make_line_tag(bbox) if bbox else ""
+            text = _element_text(node).strip()
+            if text:
+                if parse_method in {"manual", "pipeline"}:
+                    sections.append((text, el_type, tag))
+                elif parse_method == "paper":
+                    sections.append((text + tag, el_type))
+                else:
+                    sections.append((text, tag))
+
+        for v in node.values():
+            self._walk_json(v, sections, tables, parse_method)
 
     @staticmethod
     def _sections_from_markdown(md: str, parse_method: str) -> list[tuple[str, ...]]:
