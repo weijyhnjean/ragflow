@@ -1,0 +1,25 @@
+# Memory ceilings for the RAGFlow-stack containers that don't reserve GPU
+# unified memory and are therefore meaningfully constrained by a cgroup
+# limit (unlike qwen3vl-serve/qwen-embed-serve, whose real memory footprint
+# is the --gpu-memory-utilization GPU pool — that bypasses container cgroup
+# accounting entirely on this host's Grace-Blackwell unified memory
+# architecture, so a docker mem_limit on those two containers would not
+# actually constrain the thing that matters).
+#
+# es01 already ships its own mem_limit (${MEM_LIMIT} in .env, ~7.5GB);
+# opendataloader-api and ollama already ship deploy.resources.limits.memory
+# in their own compose files; redis caps itself at the application level
+# (--maxmemory 128mb). mysql, minio, and ragflow-cpu had no cap at all —
+# added here as a backstop so a single runaway container can't starve the
+# rest of the host.
+#
+# Additive file — does not modify docker-compose.yml / docker-compose-base.yml.
+services:
+  mysql:
+    mem_limit: 4g
+
+  minio:
+    mem_limit: 2g
+
+  ragflow-cpu:
+    mem_limit: 8g
