@@ -38,6 +38,11 @@ export const formSchema = z
         mineru_formula_enable: z.boolean().optional(),
         mineru_table_enable: z.boolean().optional(),
         mineru_lang: z.string().optional(),
+        // OpenDataLoader-specific options
+        hybrid: z.string().nullish(),
+        hybrid_mode: z.enum(['auto', 'full']).nullish(),
+        image_output: z.string().nullish(),
+        sanitize: z.boolean().nullish(),
         raptor: z
           .object({
             use_raptor: z.boolean().optional(),
