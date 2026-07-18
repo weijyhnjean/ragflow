@@ -45,6 +45,14 @@ export const formSchema = z
         mineru_formula_enable: z.boolean().optional(),
         mineru_table_enable: z.boolean().optional(),
         mineru_lang: z.string().optional(),
+        // OpenDataLoader-specific options (kept from the pre-rewrite schema;
+        // raptor/graphrag validation was dropped from this file entirely by
+        // upstream's setting-page rewrite, not just moved, so we don't
+        // resurrect it here).
+        hybrid: z.string().nullish(),
+        hybrid_mode: z.enum(['auto', 'full']).nullish(),
+        image_output: z.string().nullish(),
+        sanitize: z.boolean().nullish(),
         metadata: z.any().optional(),
         built_in_metadata: z
           .array(
