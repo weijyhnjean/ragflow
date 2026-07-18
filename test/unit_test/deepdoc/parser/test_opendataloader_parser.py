@@ -298,6 +298,108 @@ class TestParsePdf:
 
 
 # ---------------------------------------------------------------------------
+# _transfer_from_json() — table handling
+#
+# Regression coverage for the double-count bug: _iter_elements used to yield
+# a table's "table row" nodes (matched via their "cells" key) AND recurse
+# into each cell's "kids" paragraph independently, so a single table's
+# content was emitted once as a row-joined blob and again per cell - while
+# the table itself was never classified as a table at all (no "content"/
+# "text"/"cells" key on the table node), so callback progress always
+# reported "Tables: 0" regardless of how many tables the document had.
+# ---------------------------------------------------------------------------
+
+
+def _make_table_doc(row_count: int = 2, col_count: int = 2, rowspan: int = 1, colspan: int = 1) -> dict:
+    rows = []
+    for r in range(row_count):
+        cells = []
+        for c in range(col_count):
+            cell = {
+                "type": "table cell",
+                "page number": 1,
+                "bounding box": [0, 0, 10, 10],
+                "row number": r,
+                "column number": c,
+                "row span": rowspan if (r, c) == (0, 0) else 1,
+                "column span": colspan if (r, c) == (0, 0) else 1,
+                "kids": [{"type": "paragraph", "content": f"r{r}c{c}"}],
+            }
+            cells.append(cell)
+        rows.append({"type": "table row", "row number": r, "cells": cells})
+    return {
+        "type": "table",
+        "page number": 1,
+        "bounding box": [0, 0, 100, 100],
+        "number of rows": row_count,
+        "number of columns": col_count,
+        "rows": rows,
+    }
+
+
+class TestTransferFromJsonTables:
+    def test_table_emitted_once_as_html_not_as_sections(self):
+        p = _make_parser()
+        json_doc = _make_table_doc(row_count=2, col_count=2)
+
+        sections, tables = p._transfer_from_json(json_doc, parse_method="naive")
+
+        assert len(tables) == 1
+        (img, html), _positions = tables[0]
+        assert html.count("<tr>") == 2
+        assert html.count("<td>") == 4
+        for r in range(2):
+            for c in range(2):
+                assert f"r{r}c{c}" in html
+        # The regression: none of the cell/row text should also leak out as
+        # standalone sections (previously every row AND every cell paragraph
+        # was emitted a second time as generic text).
+        assert sections == []
+
+    def test_table_with_spanning_cell_gets_rowspan_colspan_attrs(self):
+        p = _make_parser()
+        json_doc = _make_table_doc(row_count=2, col_count=2, rowspan=2, colspan=2)
+
+        _sections, tables = p._transfer_from_json(json_doc, parse_method="naive")
+
+        (_img, html), _positions = tables[0]
+        assert 'rowspan="2"' in html
+        assert 'colspan="2"' in html
+
+    def test_mixed_document_table_and_paragraphs_not_inflated(self):
+        p = _make_parser()
+        table = _make_table_doc(row_count=3, col_count=4)
+        json_doc = {
+            "type": "root",
+            "kids": [
+                {"type": "heading", "content": "Section Title"},
+                {"type": "paragraph", "content": "Some intro text."},
+                table,
+                {"type": "paragraph", "content": "Trailing text."},
+            ],
+        }
+
+        sections, tables_out = p._transfer_from_json(json_doc, parse_method="naive")
+
+        # Exactly the three headings/paragraphs outside the table - the
+        # table's 3 rows x 4 cells = 12 leaf paragraphs must NOT also show
+        # up here.
+        assert len(sections) == 3
+        assert {s[0] for s in sections} == {"Section Title", "Some intro text.", "Trailing text."}
+        assert len(tables_out) == 1
+
+    def test_no_tables_key_falls_back_to_flat_text(self):
+        p = _make_parser()
+        json_doc = {"type": "table", "page number": 1, "bounding box": [0, 0, 10, 10], "content": "raw fallback text"}
+
+        _sections, tables = p._transfer_from_json(json_doc, parse_method="naive")
+
+        assert len(tables) == 1
+        (_img, html), _positions = tables[0]
+        assert html == "raw fallback text"
+
+
+# ---------------------------------------------------------------------------
 # crop() — bounds guard
 # ---------------------------------------------------------------------------
 
