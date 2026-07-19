@@ -813,6 +813,18 @@ def split_chunks(chunks, max_length: int):
     return result
 
 
+# Large documents can split into hundreds/thousands of 1024-token sections;
+# firing them all as unbounded concurrent LLM calls (via asyncio.gather) can
+# starve the event loop and stall behind provider-side connection limits,
+# making TOC generation appear to hang indefinitely on big docs.
+TOC_GEN_MAX_CONCURRENCY = 12
+
+
+async def _gen_toc_from_text_limited(sem, txt_info, chat_mdl, callback=None):
+    async with sem:
+        await gen_toc_from_text(txt_info, chat_mdl, callback)
+
+
 async def run_toc_from_text(chunks, chat_mdl, callback=None):
     input_budget = int(chat_mdl.max_length * INPUT_UTILIZATION) - num_tokens_from_string(TOC_FROM_TEXT_USER + TOC_FROM_TEXT_SYSTEM)
 
@@ -820,13 +832,14 @@ async def run_toc_from_text(chunks, chat_mdl, callback=None):
     chunk_sections = split_chunks(chunks, input_budget)
     titles = []
 
+    sem = asyncio.Semaphore(TOC_GEN_MAX_CONCURRENCY)
     chunks_res = []
     tasks = []
     for i, chunk in enumerate(chunk_sections):
         if not chunk:
             continue
         chunks_res.append({"chunks": chunk})
-        tasks.append(asyncio.create_task(gen_toc_from_text(chunks_res[-1], chat_mdl, callback)))
+        tasks.append(asyncio.create_task(_gen_toc_from_text_limited(sem, chunks_res[-1], chat_mdl, callback)))
     try:
         await asyncio.gather(*tasks, return_exceptions=False)
     except Exception as e:
