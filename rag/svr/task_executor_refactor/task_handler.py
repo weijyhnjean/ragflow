@@ -197,7 +197,7 @@ class TaskHandler:
                     except Exception as e:
                         logging.exception(f"Remove doc({task_doc_id}) from docStore failed when task({task_id}) canceled, exception: {e}")
 
-    @timeout(60 * 60 * 3, 1)
+    @timeout(60 * 60 * 24, 1)
     async def handle(self) -> None:
         """Handle a document processing task."""
         ctx = self._task_context
