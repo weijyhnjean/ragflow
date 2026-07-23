@@ -2,12 +2,13 @@
 # Independently stoppable from the Standard-mode adapter (docker-compose.opendataloader.yml).
 # Not started by default — only via `--profile hybrid` or explicit `up ollama-hybrid`.
 #
-# Resource posture: this host has very little free RAM (a pre-existing,
-# unrelated GPU workload — qwen3vl-serve — uses most of the unified
-# memory). mem_limit == memswap_limit disables additional swap for this
-# container specifically, so if it exceeds the limit it gets OOM-killed
-# cleanly by cgroups rather than dragging the whole host (and other
-# containers/processes) into swap thrashing.
+# Resource posture: mem_limit == memswap_limit disables additional swap
+# for this container specifically, so if it exceeds the limit it gets
+# OOM-killed cleanly by cgroups rather than dragging the whole host
+# (and other containers/processes) into swap thrashing. Raised from 6g
+# to 24g after large (600-900 page) PDFs were repeatedly OOM-killing
+# the converter well under the old ceiling; there's currently ample
+# free host RAM to support this.
 services:
   opendataloader-hybrid:
     image: local/opendataloader-hybrid:2.4.7
@@ -25,8 +26,8 @@ services:
       timeout: 10s
       start_period: 180s
       retries: 3
-    mem_limit: 6g
-    memswap_limit: 6g
+    mem_limit: 24g
+    memswap_limit: 24g
     cpus: 4
     security_opt:
       - no-new-privileges:true
