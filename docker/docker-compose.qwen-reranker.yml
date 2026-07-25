@@ -1,0 +1,112 @@
+# Qwen3-Reranker-4B served via vLLM's OpenAI-compatible score/rerank API —
+# additive file, does NOT modify the official docker-compose.yml /
+# docker-compose-base.yml, and does not touch any existing service.
+#
+# Verified against the actual vLLM build running on this host
+# (nvcr.io/nvidia/vllm:26.03.post1-py3, vLLM 0.17.1) rather than assumed:
+#   - This vLLM ships /opt/vllm/vllm-src/examples/pooling/score/
+#     qwen3_reranker_online.py, which documents the exact recipe for
+#     loading the ORIGINAL (non-converted) Qwen/Qwen3-Reranker-4B
+#     checkpoint as a sequence-classification reranker:
+#       --runner pooling
+#       --hf_overrides '{"architectures":["Qwen3ForSequenceClassification"],
+#                         "classifier_from_token":["no","yes"],
+#                         "is_original_qwen3_reranker":true}'
+#       --chat-template <qwen3_reranker.jinja>
+#   - The hf_overrides recipe is also implemented natively in vLLM itself
+#     (vllm/model_executor/models/config.py:
+#     Qwen3ForSequenceClassificationConfig), not a third-party hack.
+#   - The chat template (templates/qwen3_reranker.jinja, sibling to this
+#     file) was copied verbatim out of the image's own examples dir.
+#   - Registered HTTP routes, confirmed by reading
+#     vllm/entrypoints/pooling/score/api_router.py inside the image:
+#       POST /score, /v1/score            (vLLM-native score API)
+#       POST /rerank, /v1/rerank, /v2/rerank   (JinaAI/Cohere-shaped rerank API)
+#
+# GPU: same nvcr.io/nvidia/vllm image already proven working on this host's
+# NVIDIA GB10 (see qwen3vl-serve, qwen-embed-serve — separate services, NOT
+# touched by this file). This host's GPU uses unified CPU/GPU memory
+# (Grace-Blackwell), so `docker mem_limit` does not constrain it; the real
+# ceiling is --gpu-memory-utilization, which vLLM applies against the
+# host's total unified memory pool.
+#
+# --gpu-memory-utilization: originally requested as 0.80, but first startup
+# failed immediately with:
+#   ValueError: Free memory on device cuda:0 (54.59/121.63 GiB) on startup
+#   is less than desired GPU memory utilization (0.8, 97.3 GiB).
+# vLLM computes its budget as a fraction of *total* unified memory
+# (121.63GiB), not free memory - and this host already has ~24.9GB held by
+# the pre-existing qwen3vl-serve vLLM instance plus desktop GUI overhead,
+# leaving only ~54.59GiB actually free. 0.80 (97.3GiB) cannot fit
+# regardless of retries. Set to 0.15 instead (~18.2GiB), reusing the exact
+# value already proven safe on this host for qwen-embed-serve
+# (Qwen3-Embedding-4B - same ~8GB bf16 weight class, same single-pass
+# pooling-style workload, no long autoregressive generation to budget KV
+# cache for). If usage patterns later show this is too tight, raise it
+# incrementally and re-check "Free memory on device" in the logs first.
+#
+# Persistence: HF_HOME is bind-mounted to a host directory pre-populated by
+# `huggingface-cli download Qwen/Qwen3-Reranker-4B` (see deployment notes),
+# so the model survives container recreation/restart without re-downloading.
+#
+# Usage (from this docker/ directory):
+#   docker compose -f docker-compose.yml -f docker-compose.qwen-reranker.yml up -d qwen3-reranker-4b
+services:
+  qwen3-reranker-4b:
+    image: nvcr.io/nvidia/vllm:26.03.post1-py3
+    container_name: qwen3-reranker-4b
+    restart: unless-stopped
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command:
+      - vllm
+      - serve
+      - Qwen/Qwen3-Reranker-4B
+      - --served-model-name
+      - Qwen3-Reranker-4B
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --runner
+      - pooling
+      - --dtype
+      - auto
+      - --max-model-len
+      - "8192"
+      - --gpu-memory-utilization
+      - "0.15"
+      - --hf_overrides
+      - '{"architectures": ["Qwen3ForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}'
+      - --chat-template
+      - /templates/qwen3_reranker.jinja
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - HF_HOME=/root/.cache/huggingface
+    expose:
+      - "8000"
+    networks:
+      - ragflow
+    volumes:
+      - /opt/rag-stack/data/models/qwen3-reranker-4b:/root/.cache/huggingface
+      - ./templates/qwen3_reranker.jinja:/templates/qwen3_reranker.jinja:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 20s
+      timeout: 10s
+      start_period: 300s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  ragflow:
+    name: docker_ragflow
+    external: true
