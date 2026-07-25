@@ -22,4 +22,9 @@ services:
     mem_limit: 2g
 
   ragflow-cpu:
-    mem_limit: 32g
+    # Raised 32g -> 64g after task_executor was OOM-killed (confirmed via
+    # kernel journal, anon-rss 33.16GB) processing a 1294-page/20k+-section
+    # document; each kill silently re-delivered the still-unacked task from
+    # scratch, burning through retry_count and getting it abandoned after 3
+    # cycles. Host has ample free RAM to support this.
+    mem_limit: 64g
