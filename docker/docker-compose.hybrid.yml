@@ -9,6 +9,12 @@
 # to 24g after large (600-900 page) PDFs were repeatedly OOM-killing
 # the converter well under the old ceiling; there's currently ample
 # free host RAM to support this.
+#
+# 2026-07-27: raised 24g -> 32g after it OOM'd three times in one
+# session (once after 5 days uptime, then again after only ~2h, then
+# again after ~12min) processing image-dense documents — see
+# troubleshooting.md §13. Host had ~43GiB free / ~59GiB "available" at
+# the time; re-verify headroom before reusing this value.
 services:
   opendataloader-hybrid:
     image: local/opendataloader-hybrid:2.4.7
@@ -26,8 +32,8 @@ services:
       timeout: 10s
       start_period: 180s
       retries: 3
-    mem_limit: 24g
-    memswap_limit: 24g
+    mem_limit: 32g
+    memswap_limit: 32g
     cpus: 4
     security_opt:
       - no-new-privileges:true
