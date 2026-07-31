@@ -58,6 +58,13 @@ services:
       - HF_HOME=/root/.cache/huggingface
     expose:
       - "8000"
+    ports:
+      # Bound to this host's specific point-to-point interface toward the
+      # peer node at 10.1.1.9 only (NOT 0.0.0.0) — Docker's own iptables
+      # rules bypass UFW for published ports, so binding to a single
+      # internal, non-internet-routable IP is what actually keeps this off
+      # the public internet, not the UFW "10.1.1.0/24 allow" rule alone.
+      - "10.1.1.10:8000:8000"
     networks:
       - ragflow
     volumes:
