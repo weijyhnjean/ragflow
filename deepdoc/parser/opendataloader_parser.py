@@ -50,6 +50,63 @@ _TABLE_TYPES = {"table"}
 _IMAGE_TYPES = {"image", "picture", "figure"}
 _FORMULA_TYPES = {"formula", "equation"}
 
+# crop()'s citation-preview thumbnail pads a chunk's own bbox by a fixed
+# amount on both sides "for context" (see crop() below). That's fine for a
+# plain text citation, but naive_merge() groups sections up to
+# chunk_token_num regardless of content type - so a chunk built around a
+# "Figure N:"/"Table N:" caption line very often also swallows several
+# unrelated following (or preceding) body paragraphs as their own real,
+# tagged positions, not just padding. The actual figure/table content
+# (very often a diagram drawn with native PDF vector graphics, which
+# OpenDataLoader/Docling never reports as an `image`/`picture`/`figure`
+# -typed element with its own bbox) sits adjacent to the caption's OWN
+# position on the conventional side - above for figures, below for tables
+# - so crop() needs to locate the caption's specific position within the
+# merged chunk and crop around THAT, discarding the unrelated positions on
+# the far side, rather than blindly unioning everything the merge grouped
+# together (see reports/ragflow-local-patch-caption-crop-bias.md).
+_FIGURE_CAPTION_RE = re.compile(r"^(figure|fig\.?|圖)\s*\d+\s*[:.：、]", re.IGNORECASE)
+_TABLE_CAPTION_RE = re.compile(r"^(table|表)\s*\d+\s*[:.：、]", re.IGNORECASE)
+_CAPTION_TAG_RE = re.compile(r"@@[0-9-]+\t[0-9.\t]+##")
+_CAPTION_PAD_NEAR = int(os.environ.get("RAGFLOW_ODL_CAPTION_CROP_PAD_NEAR", "15"))
+_CAPTION_PAD_FAR = int(os.environ.get("RAGFLOW_ODL_CAPTION_CROP_PAD_FAR", "260"))
+_CAPTION_CROP_MARGIN = int(os.environ.get("RAGFLOW_ODL_CAPTION_CROP_MARGIN", "40"))
+_DEFAULT_CROP_PAD = 120
+
+
+def _locate_caption_position_index(text: str) -> tuple[Optional[int], Optional[str]]:
+    """Find which position tag (0-based, same order as extract_positions())
+    in `text` belongs to a section whose own text is a bare Figure/Table
+    caption line. Each `@@...##` tag is preceded by the text of every
+    section merged into the chunk up to that point (see _walk_json's
+    `text + tag`); when several sections share a segment (e.g. a caption
+    immediately followed by the next heading, both merged before the next
+    tagged section), the caption isn't necessarily the segment's last
+    line - scan every line, nearest-to-the-tag first.
+
+    Scans tags LAST-to-FIRST and returns the LAST caption-like section
+    found (not the first): recurring page furniture - running headers,
+    a document's own "Alphabetical Index of Terms" style boilerplate -
+    can itself look like a "Table N:"/"Figure N:" caption and reliably
+    appears as LEADING content merged ahead of a chunk's own real
+    subject, never trailing after it. Preferring the last match is far
+    more robust against that than the first.
+
+    Returns (index, "figure"|"table") for the caption-like section
+    closest to the end of `text`, or (None, None).
+    """
+    parts = _CAPTION_TAG_RE.split(text)
+    tags = _CAPTION_TAG_RE.findall(text)
+    for idx in reversed(range(len(tags))):
+        seg_text = parts[idx] if idx < len(parts) else ""
+        lines = [ln.strip() for ln in seg_text.strip().splitlines() if ln.strip()]
+        for candidate in reversed(lines):
+            if _FIGURE_CAPTION_RE.match(candidate):
+                return idx, "figure"
+            if _TABLE_CAPTION_RE.match(candidate):
+                return idx, "table"
+    return None, None
+
 
 def _as_float(v) -> Optional[float]:
     try:
@@ -404,19 +461,54 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         if not self.page_images:
             return (None, None) if need_position else None
         imgs = []
-        poss = self.extract_positions(text)
-        if not poss:
+        raw_poss = self.extract_positions(text)
+        if not raw_poss:
             return (None, None) if need_position else None
         # Drop positions whose page indices fall outside the rendered range.
         max_page = len(self.page_images) - 1
-        poss = [p for p in poss if all(0 <= pn <= max_page for pn in p[0])]
+        keep_flags = [all(0 <= pn <= max_page for pn in p[0]) for p in raw_poss]
+        poss = [p for p, k in zip(raw_poss, keep_flags) if k]
         if not poss:
             return (None, None) if need_position else None
         GAP = 6
+        cap_idx, caption_bias = _locate_caption_position_index(text)
+        if cap_idx is not None and cap_idx < len(keep_flags) and keep_flags[cap_idx]:
+            # Translate the caption's index in the unfiltered tag order
+            # into its index in the (possibly shorter) filtered `poss`.
+            cap_idx = sum(keep_flags[:cap_idx])
+        else:
+            cap_idx, caption_bias = None, None
+        if cap_idx is not None:
+            if caption_bias == "figure":
+                # Figures conventionally sit ABOVE their caption - drop
+                # whatever unrelated positions the merge grouped in below it.
+                poss = poss[: cap_idx + 1]
+            elif caption_bias == "table":
+                # Tables conventionally sit BELOW their caption - drop
+                # whatever unrelated positions the merge grouped in above it.
+                poss = poss[cap_idx:]
+        pad_up, pad_down = _DEFAULT_CROP_PAD, _DEFAULT_CROP_PAD
+        ctx_left, ctx_right = None, None
+        if caption_bias == "figure":
+            pad_up, pad_down = _CAPTION_PAD_FAR, _CAPTION_PAD_NEAR
+        elif caption_bias == "table":
+            pad_up, pad_down = _CAPTION_PAD_NEAR, _CAPTION_PAD_FAR
+        if caption_bias:
+            # A caption's own bbox is usually narrower than the figure/
+            # table it describes (centered short text vs. a full-width
+            # diagram) - widen the crop horizontally too, not just the
+            # padded side, so we don't clip the diagram's edges.
+            page_w = self.page_images[poss[0][0][0]].size[0]
+            ctx_left = float(_CAPTION_CROP_MARGIN)
+            ctx_right = float(max(ctx_left + 1, page_w - _CAPTION_CROP_MARGIN))
         pos = poss[0]
-        poss.insert(0, ([pos[0][0]], pos[1], pos[2], max(0, pos[3] - 120), max(pos[3] - GAP, 0)))
+        top_left = ctx_left if ctx_left is not None else pos[1]
+        top_right = ctx_right if ctx_right is not None else pos[2]
+        poss.insert(0, ([pos[0][0]], top_left, top_right, max(0, pos[3] - pad_up), max(pos[3] - GAP, 0)))
         pos = poss[-1]
-        poss.append(([pos[0][-1]], pos[1], pos[2], min(self.page_images[pos[0][-1]].size[1], pos[4] + GAP), min(self.page_images[pos[0][-1]].size[1], pos[4] + 120)))
+        bot_left = ctx_left if ctx_left is not None else pos[1]
+        bot_right = ctx_right if ctx_right is not None else pos[2]
+        poss.append(([pos[0][-1]], bot_left, bot_right, min(self.page_images[pos[0][-1]].size[1], pos[4] + GAP), min(self.page_images[pos[0][-1]].size[1], pos[4] + pad_down)))
         positions = []
         for ii, (pns, left, right, top, bottom) in enumerate(poss):
             if bottom <= top:

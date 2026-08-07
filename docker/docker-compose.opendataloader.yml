@@ -29,6 +29,8 @@ services:
       # clean 503, never a hang or a silent fallback.
       - HYBRID_URL=${ODL_HYBRID_URL:-http://opendataloader-hybrid:5002}
       - HYBRID_TIMEOUT_MS=${ODL_HYBRID_TIMEOUT_MS:-540000}
+      - ODL_MIN_IMAGE_AREA_RATIO=${ODL_MIN_IMAGE_AREA_RATIO:-0.003}
+      - ODL_MAX_IMAGE_AREA_RATIO=${ODL_MAX_IMAGE_AREA_RATIO:-0.55}
     volumes:
       - /opt/rag-stack/data/temporary/opendataloader:/data/tmp
     healthcheck:
