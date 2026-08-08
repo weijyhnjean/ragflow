@@ -53,6 +53,23 @@ if LOCK_KEY_pdfplumber not in sys.modules:
     sys.modules[LOCK_KEY_pdfplumber] = threading.Lock()
 
 
+# Sentinel markers (deliberately NOT shaped like a valid @@...## position
+# tag, so extract_positions() never mistakes one for a real region) that
+# opendataloader_parser.py's caption-boundary chunk splitting embeds to
+# suppress crop()'s default +/-120pt padding on whichever side faces the
+# adjacent figure/table region a chunk was split away from - see
+# rag/app/naive.py::_split_chunk_at_caption and
+# opendataloader_parser.py::crop(). A chunk immediately following a
+# figure's own caption (or preceding a table's) otherwise still pads
+# outward by the generic default, which can bleed a fragment of the
+# adjacent figure/table back into ITS OWN citation thumbnail. Defined
+# here (not in opendataloader_parser.py) so remove_tag() below can strip
+# them for every parser without a circular import - stripped here, not
+# just in crop(), so they never leak into a chunk's indexed content.
+NO_PAD_UP_MARKER = "\x00NOPADUP\x00"
+NO_PAD_DOWN_MARKER = "\x00NOPADDOWN\x00"
+
+
 class RAGFlowPdfParser:
     def __init__(self, **kwargs):
         """
@@ -1931,6 +1948,7 @@ class RAGFlowPdfParser:
 
     @staticmethod
     def remove_tag(txt):
+        txt = txt.replace(NO_PAD_UP_MARKER, "").replace(NO_PAD_DOWN_MARKER, "")
         return re.sub(r"@@[\t0-9.-]+?##", "", txt)
 
     @staticmethod

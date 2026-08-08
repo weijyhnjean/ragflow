@@ -19,11 +19,14 @@ from PIL import Image
 from common.constants import MAXIMUM_PAGE_NUMBER
 
 try:
-    from deepdoc.parser.pdf_parser import RAGFlowPdfParser
+    from deepdoc.parser.pdf_parser import NO_PAD_DOWN_MARKER, NO_PAD_UP_MARKER, RAGFlowPdfParser
 except Exception:
 
     class RAGFlowPdfParser:
         pass
+
+    NO_PAD_UP_MARKER = "\x00NOPADUP\x00"
+    NO_PAD_DOWN_MARKER = "\x00NOPADDOWN\x00"
 
 
 from deepdoc.parser.utils import extract_pdf_outlines
@@ -71,7 +74,15 @@ _CAPTION_TAG_RE = re.compile(r"@@[0-9-]+\t[0-9.\t]+##")
 _CAPTION_PAD_NEAR = int(os.environ.get("RAGFLOW_ODL_CAPTION_CROP_PAD_NEAR", "15"))
 _CAPTION_PAD_FAR = int(os.environ.get("RAGFLOW_ODL_CAPTION_CROP_PAD_FAR", "260"))
 _CAPTION_CROP_MARGIN = int(os.environ.get("RAGFLOW_ODL_CAPTION_CROP_MARGIN", "40"))
-_DEFAULT_CROP_PAD = 120
+# Was 120 - that's ~1.6in of "extra context" padded onto EVERY plain text
+# chunk's citation thumbnail on both sides, unconditionally, including
+# chunks that happen to sit right next to a figure/table (nothing here
+# knows that - crop() only ever sees one chunk's own text). At 120pt a
+# short adjacent chunk's thumbnail routinely bled a recognizable fragment
+# of the neighboring figure back into itself. Shrunk to keep genuine
+# "a little surrounding context for a clicked text citation" value
+# without the routine bleed-through.
+_DEFAULT_CROP_PAD = int(os.environ.get("RAGFLOW_ODL_DEFAULT_CROP_PAD", "30"))
 
 
 def _locate_caption_position_index(text: str) -> tuple[Optional[int], Optional[str]]:
@@ -488,6 +499,16 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
                 # whatever unrelated positions the merge grouped in above it.
                 poss = poss[cap_idx:]
         pad_up, pad_down = _DEFAULT_CROP_PAD, _DEFAULT_CROP_PAD
+        # A chunk that _split_chunk_at_caption (rag/app/naive.py) split off
+        # right after a figure's caption (or right before a table's) still
+        # isn't itself caption_bias - it's the UNRELATED neighbor - but
+        # padding it by the generic default on the side facing the
+        # figure/table it was split away from can still bleed a fragment
+        # of that figure/table back into THIS chunk's own thumbnail.
+        if NO_PAD_UP_MARKER in text:
+            pad_up = _CAPTION_PAD_NEAR
+        if NO_PAD_DOWN_MARKER in text:
+            pad_down = _CAPTION_PAD_NEAR
         ctx_left, ctx_right = None, None
         if caption_bias == "figure":
             pad_up, pad_down = _CAPTION_PAD_FAR, _CAPTION_PAD_NEAR

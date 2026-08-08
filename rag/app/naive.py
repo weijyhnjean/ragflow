@@ -49,6 +49,7 @@ from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.monkeyocrv2_parser import MonkeyOCRv2Parser
 from deepdoc.parser.tcadp_parser import TCADPParser
 from deepdoc.parser.opendataloader_parser import _CAPTION_TAG_RE, _FIGURE_CAPTION_RE, _TABLE_CAPTION_RE
+from deepdoc.parser.pdf_parser import NO_PAD_DOWN_MARKER, NO_PAD_UP_MARKER
 from common.float_utils import normalize_overlapped_percent
 from common.parser_config_utils import has_mineru_options, normalize_layout_recognizer
 from common.text_utils import normalize_arabic_presentation_forms
@@ -130,6 +131,15 @@ def _split_chunk_at_caption(chunk_text: str) -> list[str]:
     head, tail = chunk_text[:split_pos], chunk_text[split_pos:]
     if not head.strip() or not tail.strip():
         return [chunk_text]
+    # The piece split away from the figure/table still isn't itself a
+    # caption chunk, so crop() would otherwise pad it by the generic
+    # default on the side facing what it was split away from - bleeding a
+    # fragment of that figure/table back into its own thumbnail. Mark
+    # that side so crop() (opendataloader_parser.py) tightens it instead.
+    if caption_bias == "figure":
+        tail = NO_PAD_UP_MARKER + tail
+    else:
+        head = head + NO_PAD_DOWN_MARKER
     return [head, tail]
 
 
