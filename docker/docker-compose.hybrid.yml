@@ -22,6 +22,18 @@ services:
     profiles:
       - hybrid
     restart: "no"
+    # --device cuda: the installed torch build (2.13.0+cu130) has CUDA
+    # support compiled in, just needs GPU access (below) and this flag —
+    # the image's own default CMD otherwise hardcodes --device cpu.
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "5002"
+      - "--ocr-lang"
+      - "en,ch_tra"
+      - "--device"
+      - "cuda"
     expose:
       - "5002"
     networks:
@@ -35,5 +47,12 @@ services:
     mem_limit: 32g
     memswap_limit: 32g
     cpus: 4
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     security_opt:
       - no-new-privileges:true
