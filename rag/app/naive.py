@@ -48,6 +48,7 @@ from deepdoc.parser.pdf_parser import PlainParser, VisionParser
 from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.monkeyocrv2_parser import MonkeyOCRv2Parser
 from deepdoc.parser.tcadp_parser import TCADPParser
+from deepdoc.parser.opendataloader_parser import _CAPTION_TAG_RE, _FIGURE_CAPTION_RE, _TABLE_CAPTION_RE
 from common.float_utils import normalize_overlapped_percent
 from common.parser_config_utils import has_mineru_options, normalize_layout_recognizer
 from common.text_utils import normalize_arabic_presentation_forms
@@ -66,6 +67,77 @@ from rag.nlp import (
     append_context2table_image4pdf,
     tokenize_chunks_with_images,
 )  # noqa: F401
+
+
+def _split_chunk_at_caption(chunk_text: str) -> list[str]:
+    """OpenDataLoader-sourced chunks only (self-scoping: only that parser's
+    sections carry the `@@page\\tleft\\tright\\ttop\\tbottom##` position
+    tags this looks for — see opendataloader_parser.py's _make_line_tag/
+    extract_positions; naive_merge is otherwise blind to figure/table
+    boundaries and merges purely by token count, e.g. a caption plus
+    unrelated surrounding paragraphs).
+
+    A chunk built around a bare "Figure N:"/"Table N:" caption often also
+    contains OTHER sections naive_merge grouped in by token budget alone.
+    crop()'s own caption-position bias (same file) already fixes the
+    citation THUMBNAIL for this, but the chunk's actual TEXT content
+    (content_with_weight, what gets indexed/searched) was still the full
+    merged blob. Split it here so the figure's own chunk stays scoped to
+    just the figure - the unrelated content becomes its own, separate,
+    still-searchable chunk rather than being dropped.
+
+    Mirrors _locate_caption_position_index's last-match-wins heuristic
+    (recurring page furniture like a running header index reliably
+    appears BEFORE a chunk's own real caption, never after), but splits
+    at TAG boundaries (exact, unambiguous) rather than trying to find an
+    exact line offset inside a segment. Returns [chunk_text] unchanged if
+    there's nothing meaningful to split (fewer than 2 tags, or no
+    caption-like section found).
+    """
+    tags = list(_CAPTION_TAG_RE.finditer(chunk_text))
+    if len(tags) < 2:
+        return [chunk_text]
+    parts_text = _CAPTION_TAG_RE.split(chunk_text)
+    caption_idx, caption_bias = None, None
+    for idx in reversed(range(len(tags))):
+        seg_text = parts_text[idx] if idx < len(parts_text) else ""
+        lines = [ln.strip() for ln in seg_text.strip().splitlines() if ln.strip()]
+        for candidate in reversed(lines):
+            if _FIGURE_CAPTION_RE.match(candidate):
+                caption_idx, caption_bias = idx, "figure"
+                break
+            if _TABLE_CAPTION_RE.match(candidate):
+                caption_idx, caption_bias = idx, "table"
+                break
+        if caption_idx is not None:
+            break
+    if caption_idx is None:
+        return [chunk_text]
+
+    if caption_bias == "figure":
+        # Figures conventionally sit ABOVE their caption - keep everything
+        # up to and including the caption's own tag together; whatever
+        # naive_merge grouped in AFTER it becomes a separate chunk.
+        split_pos = tags[caption_idx].end()
+    else:
+        # Tables conventionally sit BELOW their caption - the caption
+        # should START its own chunk, so split right after the PRECEDING
+        # tag (i.e. right before the caption's own text begins).
+        split_pos = tags[caption_idx - 1].end() if caption_idx > 0 else 0
+
+    if split_pos <= 0 or split_pos >= len(chunk_text):
+        return [chunk_text]
+    head, tail = chunk_text[:split_pos], chunk_text[split_pos:]
+    if not head.strip() or not tail.strip():
+        return [chunk_text]
+    return [head, tail]
+
+
+def _split_chunks_at_caption_boundaries(chunks: list[str]) -> list[str]:
+    out: list[str] = []
+    for c in chunks:
+        out.extend(_split_chunk_at_caption(c))
+    return out
 
 
 def _is_short_header(text, max_tokens=50):
@@ -1443,6 +1515,9 @@ def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, lang=
             res.extend(tokenize_chunks_with_images(chunks, doc, is_english, images, child_delimiters_pattern=child_deli, language=lang))
         else:
             chunks = naive_merge(sections, int(parser_config.get("chunk_token_num", 128)), parser_config.get("delimiter", DEFAULT_DELIMITER), overlapped_percent)
+
+            if str(parser_config.get("layout_recognize", "")).strip().lower() == "opendataloader":
+                chunks = _split_chunks_at_caption_boundaries(chunks)
 
             res.extend(tokenize_chunks(chunks, doc, is_english, pdf_parser, child_delimiters_pattern=child_deli, language=lang))
 
