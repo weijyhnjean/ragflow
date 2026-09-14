@@ -339,7 +339,8 @@ class Agent(LLM, ToolBase):
 
         st = timer()
         cited_answer = ""
-        async for delta in self._gen_citations_async(answer):
+        original_system_prompt = msg[0]["content"] if msg and msg[0].get("role") == "system" else ""
+        async for delta in self._gen_citations_async(answer, original_system_prompt):
             if self.check_if_canceled("Agent streaming"):
                 return
             yield delta
@@ -351,11 +352,28 @@ class Agent(LLM, ToolBase):
         self.callback("gen_citations", {}, cited_answer, elapsed_time=timer() - st)
         self.set_output("content", cited_answer)
 
-    async def _gen_citations_async(self, text):
+    async def _gen_citations_async(self, text, original_system_prompt: str = ""):
         retrievals = self._canvas.get_reference()
         retrievals = {"chunks": list(retrievals["chunks"].values()), "doc_aggs": list(retrievals["doc_aggs"].values())}
         formated_refer = kb_prompt(retrievals, self.chat_mdl.max_length, True)
-        async for delta_ans in self._generate_streamly([{"role": "system", "content": citation_plus("\n\n".join(formated_refer))}, {"role": "user", "content": text}]):
+        citation_system_prompt = citation_plus("\n\n".join(formated_refer))
+        if original_system_prompt:
+            # This second pass rebuilds the message list from scratch (system +
+            # the already-generated answer as "user"), which used to drop the
+            # agent's real system prompt entirely -- with it went any
+            # language/persona/response-format instructions (e.g. "always
+            # reply in Traditional Chinese"), so the citation rewrite could
+            # silently revert to whatever language/style the model defaults
+            # to. Carry it forward as extra context so citation formatting
+            # doesn't override the agent's own behavior.
+            citation_system_prompt += (
+                "\n\n<original_instructions>\n"
+                "The text above was generated under these instructions. Keep following them "
+                "(including language and tone) while you add citations:\n\n"
+                f"{original_system_prompt}\n"
+                "</original_instructions>"
+            )
+        async for delta_ans in self._generate_streamly([{"role": "system", "content": citation_system_prompt}, {"role": "user", "content": text}]):
             yield delta_ans
 
     def _collect_tool_artifact_markdown(self, existing_text: str = "") -> str:
