@@ -1398,11 +1398,18 @@ async def session_completion(chat_id_in_arg=""):
             yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
 
         if stream_mode:
+            # NOTE: mimetype="text/event-stream" above already sets the
+            # Content-Type response header. Do NOT also add_header() it here
+            # -- add_header() appends rather than replaces, so doing both
+            # sends two identical Content-Type lines. nginx tolerates this
+            # (logs "upstream sent duplicate header line" and ignores the
+            # second one), but some browser SSE/fetch stream parsers choke
+            # on the duplicate and silently fail to render anything, which
+            # is indistinguishable from the backend hanging.
             resp = Response(stream(), mimetype="text/event-stream")
             resp.headers.add_header("Cache-control", "no-cache")
             resp.headers.add_header("Connection", "keep-alive")
             resp.headers.add_header("X-Accel-Buffering", "no")
-            resp.headers.add_header("Content-Type", "text/event-stream; charset=utf-8")
             return resp
 
         answer = None

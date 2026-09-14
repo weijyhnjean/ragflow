@@ -147,6 +147,9 @@ def num_tokens_from_string(string: str) -> int:
     # rather than be reported as a zero-token string by the guard below.
     enc = get_encoder()
     try:
+        # disallowed_special=(): document/chunk text is arbitrary content, not a
+        # trusted prompt — treat tiktoken's reserved strings (e.g. "<|endoftext|>")
+        # as literal text instead of raising when they appear coincidentally.
         code_list = enc.encode(string, disallowed_special=())
         return len(code_list)
     except Exception:
@@ -204,4 +207,8 @@ def total_token_count_from_response(resp):
 def truncate(string: str, max_len: int) -> str:
     """Returns truncated text if the length of text exceed max_len."""
     enc = get_encoder()
+    # disallowed_special=(): see num_tokens_from_string above — without this,
+    # embedding_service.embed_chunks() hard-fails the whole task (no try/except
+    # here) whenever a chunk's text happens to contain a tiktoken reserved
+    # string, e.g. "<|endoftext|>" appearing literally in source PDF content.
     return enc.decode(enc.encode(string, disallowed_special=())[:max_len])

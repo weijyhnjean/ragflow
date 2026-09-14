@@ -7785,6 +7785,22 @@
             "status": "1",
             "llm": [],
             "rank": "885"
+        },
+        {
+            "name": "Qwen3-TTS (Gradio)",
+            "logo": "",
+            "tags": "TTS",
+            "status": "1",
+            "llm": [],
+            "rank": "890"
+        },
+        {
+            "name": "Edge TTS",
+            "logo": "",
+            "tags": "TTS",
+            "status": "1",
+            "llm": [],
+            "rank": "891"
         }
     ]
 }

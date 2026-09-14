@@ -300,10 +300,21 @@ class TaskService(CommonService):
         This method updates the chunk_ids field of a task, which stores the IDs of
         processed document chunks in a space-separated string format.
 
+        Merges with whatever is already stored rather than overwriting it: a
+        single task can have insert_chunks() called against it more than once
+        (e.g. the main content pass, followed by a separate call to persist
+        the TOC chunk when toc_extraction is enabled) and each call previously
+        clobbered the running total down to just its own ids, silently
+        truncating chunk_ids to the last call's contribution.
+
         Args:
             id (str): The unique identifier of the task.
             chunk_ids (str): Space-separated string of chunk identifiers.
         """
+        existing = cls.model.get_or_none(cls.model.id == id)
+        if existing and existing.chunk_ids:
+            merged = set(existing.chunk_ids.split()) | set(chunk_ids.split())
+            chunk_ids = " ".join(merged)
         cls.model.update(chunk_ids=chunk_ids).where(cls.model.id == id).execute()
 
     @classmethod

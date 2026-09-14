@@ -37,9 +37,27 @@ services:
     #   - --no-json-response # Disable JSON response mode in Streamable HTTP transport (instead of SSE over HTTP)
 
     # Example configuration to start Admin server:
+    #
+    # --workers=3 (2026-08-28): number of task_executor.py consumer
+    # processes entrypoint.sh spawns (task_exe() loop). Was defaulting to
+    # 1 (entrypoint.sh's own hardcoded default — NOT an env var, despite
+    # WORKERS looking like one; a WORKERS= line in .env is silently
+    # ignored), so document post-processing (chunking, keyword
+    # extraction, embedding dispatch, indexing) never ran in parallel
+    # across documents regardless of host core count (20 here). 3 is
+    # deliberately modest, not matched to core count: troubleshooting.md
+    # documents an unresolved concurrency bug (task_executor.py sometimes
+    # receives an unexplained interrupt signal; suspected culprit is
+    # collect()/UNACKED_ITERATOR having no guard against the same
+    # pending Redis message being claimed by two consumers). After
+    # raising this, watch
+    # `docker logs docker-ragflow-cpu-1 | grep -i "interrupt\|redeliver"`
+    # and check for doubled chunk_count on multi-task documents before
+    # raising further.
     command:
       - --enable-adminserver
       - --init-model-provider-tables
+      - --workers=3
     ports:
       - ${SVR_WEB_HTTP_PORT}:80
       - ${SVR_WEB_HTTPS_PORT}:443

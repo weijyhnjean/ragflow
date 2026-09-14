@@ -15,6 +15,7 @@
 #
 
 import _thread as thread
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -24,6 +25,7 @@ import os
 import queue
 import re
 import ssl
+import threading
 import time
 from abc import ABC
 from datetime import datetime
@@ -577,3 +579,203 @@ class NewAPITTS(OpenAITTS):
             raise ValueError("url cannot be None")
         model_name = model_name.split("___")[0]
         super().__init__(key, model_name, base_url, **kwargs)
+
+
+class Qwen3TTSGradioTTS(Base):
+    """
+    Qwen3-TTS served behind a bare Gradio app (e.g. `python app.py` demos),
+    NOT an OpenAI-compatible /v1/audio/speech server. Gradio's HTTP API uses
+    a submit-then-poll protocol instead of a single synchronous request:
+
+      1. POST {base_url}/gradio_api/call/{endpoint}
+         body: {"data": [text, language, speaker, instruct]}
+         -> {"event_id": "..."}
+      2. GET  {base_url}/gradio_api/call/{endpoint}/{event_id}   (SSE stream)
+         -> "event: complete\\ndata: [{"path": ..., "url": ..., ...}]"
+            (or "event: error" with a message in `data`)
+      3. GET  <url from step 2>  -> raw audio bytes (wav)
+
+    Confirmed against a live instance on 2026-08-14; endpoint/parameter names
+    come from that server's own /gradio_api/info schema and may differ for
+    other Qwen3-TTS Gradio demos (check with `curl {base_url}/gradio_api/info`
+    if this stops matching).
+    """
+
+    _FACTORY_NAME = "Qwen3-TTS (Gradio)"
+
+    _ENDPOINT = "synthesize_custom_voice"
+    _VALID_SPEAKERS = {"Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee"}
+    _DEFAULT_SPEAKER = "Vivian"
+
+    def __init__(self, key, model_name, base_url=None, **kwargs):
+        if not base_url:
+            raise ValueError("base_url cannot be None for a Gradio-hosted TTS server")
+        self.base_url = base_url.rstrip("/")
+        self.model_name = model_name
+
+    @staticmethod
+    def _detect_language(text: str) -> str:
+        for ch in text:
+            if "一" <= ch <= "鿿":
+                return "Chinese"
+            if "぀" <= ch <= "ヿ":
+                return "Japanese"
+            if "가" <= ch <= "힣":
+                return "Korean"
+        return "English"
+
+    def tts(self, text, voice="alloy", instruct=""):
+        text = self.normalize_text(text)
+        if not text:
+            return
+
+        speaker = voice if voice in self._VALID_SPEAKERS else self._DEFAULT_SPEAKER
+        language = self._detect_language(text)
+
+        submit_resp = requests.post(
+            f"{self.base_url}/gradio_api/call/{self._ENDPOINT}",
+            json={"data": [text, language, speaker, instruct]},
+            timeout=30,
+        )
+        if submit_resp.status_code != 200:
+            raise Exception(f"**Error**: {submit_resp.status_code}, {submit_resp.text}")
+        event_id = submit_resp.json().get("event_id")
+        if not event_id:
+            raise Exception(f"**Error**: Qwen3-TTS did not return an event_id: {submit_resp.text}")
+
+        result_resp = requests.get(
+            f"{self.base_url}/gradio_api/call/{self._ENDPOINT}/{event_id}",
+            stream=True,
+            timeout=120,
+        )
+        if result_resp.status_code != 200:
+            raise Exception(f"**Error**: {result_resp.status_code}, {result_resp.text}")
+
+        file_url = None
+        event_name = None
+        for raw_line in result_resp.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            if raw_line.startswith("event:"):
+                event_name = raw_line[len("event:") :].strip()
+                continue
+            if raw_line.startswith("data:"):
+                payload = raw_line[len("data:") :].strip()
+                if event_name == "error":
+                    raise Exception(f"**Error**: Qwen3-TTS synthesis failed: {payload}")
+                if event_name == "complete":
+                    try:
+                        data = json.loads(payload)
+                        file_url = data[0]["url"]
+                    except Exception as e:
+                        raise Exception(f"**Error**: unexpected Qwen3-TTS response: {payload}") from e
+                    break
+
+        if not file_url:
+            raise Exception("**Error**: Qwen3-TTS did not return an audio file")
+
+        audio_resp = requests.get(file_url, timeout=60)
+        if audio_resp.status_code != 200:
+            raise Exception(f"**Error**: failed to fetch synthesized audio: {audio_resp.status_code}")
+
+        yield audio_resp.content
+
+
+class EdgeTTS(Base):
+    """
+    Microsoft Edge's online neural TTS ("Read Aloud") voices, accessed via the
+    unofficial `edge-tts` client library (https://github.com/rany2/edge-tts).
+    Free, no API key required -- but it is NOT an officially published API, so
+    Microsoft can change or block it without notice. Fine for personal/low-stakes
+    use; don't depend on it for anything that needs an SLA.
+    """
+
+    _FACTORY_NAME = "Edge TTS"
+
+    _DEFAULT_VOICE_BY_LANGUAGE = {
+        "Chinese": "zh-CN-XiaoxiaoNeural",
+        "Japanese": "ja-JP-NanamiNeural",
+        "Korean": "ko-KR-SunHiNeural",
+        "English": "en-US-AriaNeural",
+    }
+
+    def __init__(self, key, model_name, base_url=None, **kwargs):
+        self.model_name = model_name
+
+    @staticmethod
+    def _detect_language(text: str) -> str:
+        for ch in text:
+            if "一" <= ch <= "鿿":
+                return "Chinese"
+            if "぀" <= ch <= "ヿ":
+                return "Japanese"
+            if "가" <= ch <= "힣":
+                return "Korean"
+        return "English"
+
+    @staticmethod
+    def _run_coroutine_sync(coro):
+        """
+        Run an async coroutine from sync code, whether or not the calling
+        thread already has an event loop running.
+
+        `asyncio.run()` alone blows up with "asyncio.run() cannot be called
+        from a running event loop" whenever this is invoked from inside
+        RAGFlow's own async chat/dialog flow (e.g. prompt_config.tts=True
+        auto-synthesizing speech per streamed sentence) -- that call happens
+        synchronously on the same thread as the running loop, not offloaded
+        to a worker thread. Mirrors LLMBundle._run_coroutine_sync's fix for
+        the identical problem.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+
+        result_queue: queue.Queue = queue.Queue()
+
+        def runner():
+            try:
+                result_queue.put((True, asyncio.run(coro)))
+            except Exception as e:
+                result_queue.put((False, e))
+
+        thread = threading.Thread(target=runner, daemon=True)
+        thread.start()
+        thread.join()
+
+        success, value = result_queue.get_nowait()
+        if success:
+            return value
+        raise value
+
+    def tts(self, text, voice="alloy", instruct=""):
+        import edge_tts
+
+        text = self.normalize_text(text)
+        if not text:
+            return
+
+        # RAGFlow's generic TTS UI passes OpenAI-style voice names (alloy, echo, ...)
+        # by default for providers it has no voice list for. Edge TTS needs a real
+        # "<lang>-<region>-<Name>Neural" voice id, so only trust the caller-supplied
+        # value if it looks like one; otherwise fall back to a per-language default.
+        edge_voice = voice if voice and "Neural" in voice else self._DEFAULT_VOICE_BY_LANGUAGE[self._detect_language(text)]
+
+        async def _synthesize():
+            communicate = edge_tts.Communicate(text, edge_voice)
+            audio = bytearray()
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio.extend(chunk["data"])
+            return bytes(audio)
+
+        try:
+            audio_bytes = self._run_coroutine_sync(_synthesize())
+        except Exception as e:
+            raise Exception(f"**Error**: Edge TTS synthesis failed: {e}") from e
+
+        if not audio_bytes:
+            raise Exception("**Error**: Edge TTS did not return any audio")
+
+        yield audio_bytes

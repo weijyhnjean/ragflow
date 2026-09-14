@@ -457,6 +457,13 @@ async def completion_openai(tenant_id, agent_id, question, session_id=None, stre
 
                 yield "data: " + json.dumps(openai_data, ensure_ascii=False) + "\n\n"
 
+            # Final chunk with finish_reason="stop" — strict OpenAI clients
+            # (e.g. Open WebUI) wait for this signal before committing the
+            # accumulated content; without it the stream ends via [DONE]
+            # alone and the assembled message is silently dropped.
+            final_data = get_data_openai(id=session_id or str(uuid4()), model=agent_id, content="", finish_reason="stop", prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, stream=True)
+            yield "data: " + json.dumps(final_data, ensure_ascii=False) + "\n\n"
+
             yield "data: [DONE]\n\n"
 
         except Exception as e:

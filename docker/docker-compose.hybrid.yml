@@ -15,6 +15,55 @@
 # again after ~12min) processing image-dense documents — see
 # troubleshooting.md §13. Host had ~43GiB free / ~59GiB "available" at
 # the time; re-verify headroom before reusing this value.
+#
+# 2026-08-10: reverted --device cuda -> cpu (and dropped the GPU device
+# reservation below) after this host's unified-memory architecture (GB10
+# / Grace Blackwell — `nvidia-smi --query-gpu=memory.*` returns N/A, no
+# separate discrete VRAM pool) made CUDA mode fight the 3 always-on vLLM
+# engines for the same ~121GB physical pool. Confirmed via container log
+# (`CUDA error: out of memory` mid-conversion) and two OOMKilled crashes
+# in one afternoon (once at ~51% after 10 batches, once at only ~4min/36%
+# after a clean restart — too fast for a slow leak, consistent with GPU
+# contention instead). See troubleshooting.md §13 for the (CPU-RSS-only)
+# history this extends. CPU mode trades OCR throughput for no longer
+# competing with vLLM's ~71GB of reserved CUDA context.
+# 2026-08-10 (later same day): raised 32g -> 64g after this specific
+# document (`cmm_amf_feature_overview_Part1_..._p1-119.pdf`, half of an
+# already-split 240-page source, 14.3MB/240p original — see the CUDA note
+# above for the split rationale) OOM'd twice in a row at the *exact same*
+# point (batch 9/10, 209 chunks, 81%) even in CPU mode with correct
+# per-page-range batching restored — a reproducible ceiling, not host
+# load jitter, so raising is a deliberate bet that this document's peak
+# need is just above 32g rather than unbounded. Host had ~35GiB
+# "available" at the time; if this document needs meaningfully more than
+# 64g, stop raising and split it further instead (halving again worked
+# for the 808-page doc in troubleshooting.md §13's fourth recurrence).
+#
+# 2026-08-28: raised cpus 4 -> 12. Since --device cpu (2026-08-10 above),
+# this container's OCR/layout throughput is bottlenecked on CPU, and the
+# host has 20 cores total with `uptime` load average sitting at ~1.6
+# (i.e. the other 4-core cap was leaving roughly 16 cores idle even
+# during otherwise-normal operation, not just at this snapshot). Left 8
+# cores headroom for the host OS, MySQL, Elasticsearch, ragflow-cpu-1,
+# and the 3 always-on vLLM containers (qwen3vl-serve / qwen-embed-serve /
+# qwen3-reranker-4b) rather than taking all 20. Pure CPU reallocation —
+# doesn't touch the mem_limit/memswap_limit history above. If OCR
+# throughput on large batches doesn't visibly improve, or other
+# containers start starving, re-check with `docker stats` before raising
+# further.
+#
+# 2026-08-28 (same day): lowered cpus 12 -> 8. ragflow-cpu-1 was bumped
+# from 1 -> 3 task_executor.py consumers the same day (see --workers=3 in
+# docker-compose.yml), so the two CPU-bound stages now compete for the
+# same 20 cores; giving this container a smaller, deliberate share (8)
+# leaves more headroom for the task executor's chunking/keyword/indexing
+# work instead of letting OCR alone claim more than half the host.
+# Batch-tested with 5 PDFs through the WORKERS=3 config right before this
+# change (data/raw/, via scripts/process-test-pdfs.sh) — all completed,
+# 3 task_executor PIDs stayed alive the whole run, no interrupt/redeliver
+# signal in docker-ragflow-cpu-1's logs. See troubleshooting.md for a
+# separate, pre-existing chunk_num-accuracy issue this run surfaced
+# (unrelated to CPU/worker count) — worth a follow-up entry there.
 services:
   opendataloader-hybrid:
     image: local/opendataloader-hybrid:2.4.7
@@ -22,9 +71,8 @@ services:
     profiles:
       - hybrid
     restart: "no"
-    # --device cuda: the installed torch build (2.13.0+cu130) has CUDA
-    # support compiled in, just needs GPU access (below) and this flag —
-    # the image's own default CMD otherwise hardcodes --device cpu.
+    # --device cpu: image's own default (Dockerfile CMD). Deliberately
+    # NOT cuda on this host — see the 2026-08-10 note above.
     command:
       - "--host"
       - "0.0.0.0"
@@ -33,7 +81,7 @@ services:
       - "--ocr-lang"
       - "en,ch_tra"
       - "--device"
-      - "cuda"
+      - "cpu"
     expose:
       - "5002"
     networks:
@@ -44,15 +92,8 @@ services:
       timeout: 10s
       start_period: 180s
       retries: 3
-    mem_limit: 32g
-    memswap_limit: 32g
-    cpus: 4
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    mem_limit: 64g
+    memswap_limit: 64g
+    cpus: 8
     security_opt:
       - no-new-privileges:true

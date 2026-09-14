@@ -19,7 +19,14 @@ services:
     mem_limit: 4g
 
   minio:
-    mem_limit: 2g
+    # Raised 4g -> 8g after it sat at ~89% (3.57/4GB) during normal steady-
+    # state operation, not a leak — object/metadata footprint grows with the
+    # number of stored blobs, and recent large-document parses (thousands of
+    # extracted images each) pushed it close to the ceiling. Host has ample
+    # free RAM. Live-applied via `docker update --memory 8g docker-minio-1`
+    # (no restart) on 2026-08-25; this file keeps it persistent across the
+    # next recreate.
+    mem_limit: 8g
 
   ragflow-cpu:
     # Raised 32g -> 64g after task_executor was OOM-killed (confirmed via

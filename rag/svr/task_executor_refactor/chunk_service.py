@@ -389,6 +389,16 @@ class ChunkService:
                 self._task_context.progress_cb(-1, msg="Task has been canceled.")
                 return False
 
+            # Track mother chunk ids on the task too (update_chunk_ids merges
+            # with whatever's already stored, so this is safe to call
+            # alongside _insert_main_chunks's own bookkeeping) — otherwise
+            # parent_child documents silently lose their mother chunks from
+            # chunk_ids, breaking reuse-on-reparse and doc store cleanup for
+            # exactly those chunks.
+            mother_ids = [m["id"] for m in mothers[: b + doc_bulk_size]]
+            if mother_ids:
+                await self._update_task_chunk_ids(task_id, mother_ids)
+
         return True
 
     async def _intercept_doc_store_delete(self, condition: dict, index_name: str, task_dataset_id: str) -> Any:

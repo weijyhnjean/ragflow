@@ -47,6 +47,51 @@ def index_name(uid):
     return f"ragflow_{uid}"
 
 
+# Guard against document-parsing image-extraction bugs (OpenDataLoader/SigLIP2
+# occasionally crop a tiny icon/bullet fragment instead of the actual figure,
+# e.g. a 12x12px sliver) that would otherwise get surfaced as a citation
+# thumbnail.
+#
+# An earlier version of this filter used the chunk's `position_int` bbox
+# (page, left, right, top, bottom in pixels) to estimate crop size without
+# touching the image blob. That is cheap but was found to be unreliable: at
+# least one real, correctly-sized (515x291) figure had a stale/wrong
+# position_int of just 146x10, which got the filter to wrongly hide a real
+# diagram the user was specifically asking for. So this now fetches the
+# actual stored image and checks its real dimensions -- slower (I/O + decode
+# per image-bearing chunk in the result page, typically a handful), but
+# doesn't false-positive on metadata that doesn't match the real asset.
+MIN_CITATION_IMAGE_DIM = 50
+
+
+def _image_id_if_large_enough(image_id: str, position_int: list = None) -> str:
+    if not image_id:
+        return image_id
+    try:
+        bkt, nm = image_id.split("-", 1)
+    except ValueError:
+        return image_id
+    try:
+        data = settings.STORAGE_IMPL.get(bkt, nm)
+        if not data:
+            return image_id
+        from io import BytesIO
+
+        from PIL import Image
+
+        with Image.open(BytesIO(data)) as im:
+            w, h = im.size
+        if w < MIN_CITATION_IMAGE_DIM or h < MIN_CITATION_IMAGE_DIM:
+            return ""
+    except Exception:
+        # Fail open: if the check itself breaks (storage hiccup, corrupt
+        # blob, etc.) don't hide a citation image just because we couldn't
+        # verify it -- that's the same failure mode as before this filter
+        # existed.
+        logging.warning("Could not verify citation image size for %s", image_id, exc_info=True)
+    return image_id
+
+
 class Dealer:
     # Short-lived cache of "doc_id exists in MySQL" used by _prune_deleted_chunks.
     # Every retrieval would otherwise hit MySQL per query (fan-out searches and the
@@ -770,7 +815,7 @@ class Dealer:
                 "kb_id": chunk["kb_id"],
                 "important_kwd": chunk.get("important_kwd", []),
                 "tag_kwd": chunk.get("tag_kwd", []),
-                "image_id": chunk.get("img_id", ""),
+                "image_id": _image_id_if_large_enough(chunk.get("img_id", ""), position_int),
                 "similarity": float(sim_np[i]),
                 "vector_similarity": float(vsim[i]),
                 "term_similarity": float(tsim[i]),
@@ -948,7 +993,7 @@ class Dealer:
                 "docnm_kwd": chunk.get("docnm_kwd", ""),
                 "kb_id": chunk["kb_id"],
                 "important_kwd": chunk.get("important_kwd", []),
-                "image_id": chunk.get("img_id", ""),
+                "image_id": _image_id_if_large_enough(chunk.get("img_id", ""), chunk.get("position_int", [])),
                 "similarity": sim,
                 "vector_similarity": sim,
                 "term_similarity": sim,
@@ -1004,7 +1049,7 @@ class Dealer:
                 "docnm_kwd": chunk.get("docnm_kwd", ""),
                 "kb_id": chunk["kb_id"],
                 "important_kwd": [kwd for ck in cks for kwd in ck.get("important_kwd", [])],
-                "image_id": chunk.get("img_id", ""),
+                "image_id": _image_id_if_large_enough(chunk.get("img_id", ""), chunk.get("position_int", [])),
                 "similarity": np.mean([ck["similarity"] for ck in cks]),
                 "vector_similarity": np.mean([ck["similarity"] for ck in cks]),
                 "term_similarity": np.mean([ck["similarity"] for ck in cks]),

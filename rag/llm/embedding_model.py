@@ -280,10 +280,10 @@ class OpenAIEmbed(Base):
 
     def encode(self, texts: list):
         # OpenAI requires batch size <=16; 8191 is the documented per-input token ceiling.
-        return self._batched_encode(texts, self._call, batch_size=16, truncate_to=8191)
+        return self._batched_encode(texts, self._call, batch_size=16, truncate_to=8000)
 
     def encode_queries(self, text):
-        vectors, token_count = self._batched_encode([text], self._call, batch_size=16, truncate_to=8191)
+        vectors, token_count = self._batched_encode([text], self._call, batch_size=16, truncate_to=8000)
         return vectors[0], token_count
 
 
@@ -943,6 +943,20 @@ class OpenAI_APIEmbed(OpenAIEmbed):
         base_url = ensure_v1(base_url)
         self.client = OpenAI(api_key=key, base_url=base_url)
         self.model_name = model_name.split("___")[0]
+
+    def _call(self, batch):
+        extra_body = {"drop_params": True}
+        # RAGFlow's generic tokenizer can under-count Qwen tokens for dense
+        # technical text. Let vLLM apply the final limit with Qwen's tokenizer.
+        if self.model_name == "Qwen3-Embedding-4B":
+            extra_body["truncate_prompt_tokens"] = 8000
+        res = self.client.embeddings.create(
+            input=batch,
+            model=self.model_name,
+            encoding_format="float",
+            extra_body=extra_body,
+        )
+        return [d.embedding for d in _sorted_by_index(res.data)], total_token_count_from_response(res)
 
 
 class MWSEmbed(OpenAIEmbed):

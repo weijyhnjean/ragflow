@@ -772,62 +772,76 @@ class Base(ABC):
                     generated_text = ""
                     round_estimate = 0
                     round_usage = None
+                    chunk_count = 0
 
-                    async for resp in response:
-                        _u = usage_from_response(resp)
-                        if _u["total_tokens"]:
-                            round_usage = _u
+                    try:
+                        async for resp in response:
+                            chunk_count += 1
+                            _u = usage_from_response(resp)
+                            if _u["total_tokens"]:
+                                round_usage = _u
 
-                        if not hasattr(resp, "choices") or not resp.choices:
-                            continue
+                            if not hasattr(resp, "choices") or not resp.choices:
+                                continue
 
-                        delta = resp.choices[0].delta
+                            delta = resp.choices[0].delta
 
-                        if hasattr(delta, "tool_calls") and delta.tool_calls:
-                            for tool_call in delta.tool_calls:
-                                index = tool_call.index
-                                if index not in final_tool_calls:
-                                    if not tool_call.function.arguments:
-                                        tool_call.function.arguments = ""
-                                    final_tool_calls[index] = tool_call
-                                else:
-                                    final_tool_calls[index].function.arguments += tool_call.function.arguments or ""
-                            continue
+                            if hasattr(delta, "tool_calls") and delta.tool_calls:
+                                for tool_call in delta.tool_calls:
+                                    index = tool_call.index
+                                    if index not in final_tool_calls:
+                                        if not tool_call.function.arguments:
+                                            tool_call.function.arguments = ""
+                                        final_tool_calls[index] = tool_call
+                                    else:
+                                        final_tool_calls[index].function.arguments += tool_call.function.arguments or ""
+                                continue
 
-                        if not hasattr(delta, "content") or delta.content is None:
-                            delta.content = ""
+                            if not hasattr(delta, "content") or delta.content is None:
+                                delta.content = ""
 
-                        _reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-                        if _reasoning:
-                            generated_text += _reasoning
-                            if not reasoning_start:
-                                reasoning_start = True
-                                yield "<think>"
-                            yield _reasoning
-                            if delta.content:
-                                reasoning_start = False
-                                yield "</think>"
+                            _reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                            if _reasoning:
+                                generated_text += _reasoning
+                                if not reasoning_start:
+                                    reasoning_start = True
+                                    yield "<think>"
+                                yield _reasoning
+                                if delta.content:
+                                    reasoning_start = False
+                                    yield "</think>"
+                                    answer += delta.content
+                                    yield delta.content
+                            else:
+                                if reasoning_start and delta.content:
+                                    reasoning_start = False
+                                    yield "</think>"
                                 answer += delta.content
                                 yield delta.content
-                        else:
-                            if reasoning_start and delta.content:
-                                reasoning_start = False
-                                yield "</think>"
-                            answer += delta.content
-                            yield delta.content
 
-                        if not _u["total_tokens"]:
-                            round_estimate += num_tokens_from_string(delta.content)
+                            if not _u["total_tokens"]:
+                                round_estimate += num_tokens_from_string(delta.content)
 
-                        finish_reason = getattr(resp.choices[0], "finish_reason", "")
-                        if finish_reason == "length":
-                            if reasoning_start:
-                                reasoning_start = False
-                                yield "</think>"
-                            yield LENGTH_NOTIFICATION_CN if is_chinese(answer or generated_text) else LENGTH_NOTIFICATION_EN
+                            finish_reason = getattr(resp.choices[0], "finish_reason", "")
+                            if finish_reason == "length":
+                                if reasoning_start:
+                                    reasoning_start = False
+                                    yield "</think>"
+                                yield LENGTH_NOTIFICATION_CN if is_chinese(answer or generated_text) else LENGTH_NOTIFICATION_EN
 
-                    if reasoning_start:
-                        yield "</think>"
+                        if reasoning_start:
+                            yield "</think>"
+                    except BaseException as stream_exc:
+                        # `except Exception` further down (around the whole attempt) never
+                        # sees GeneratorExit/CancelledError -- those are BaseException, not
+                        # Exception -- so a consumer tear-down mid-stream (client abort, ASGI
+                        # cancellation, etc.) would otherwise unwind silently with no log at
+                        # all. Log what actually happened, then propagate unchanged.
+                        logging.warning(
+                            f"[ToolLoop] round={_round} stream interrupted after {chunk_count} chunk(s), "
+                            f"answer_len={len(answer)}, tool_calls={len(final_tool_calls)}: {type(stream_exc).__name__}: {stream_exc}"
+                        )
+                        raise
 
                     # Commit this round's tokens (each round is a separate provider
                     # request — accumulate, never overwrite).
@@ -837,6 +851,25 @@ class Base(ABC):
                         logging.info(f"[Tool loop] Answering directly at step {_round + 1} — no tool needed.")
                         yield total_tokens
                         return
+
+                    if not answer and not final_tool_calls:
+                        logging.warning(
+                            f"[ToolLoop] round={_round} got empty response with no tool calls "
+                            f"(chunks={chunk_count}, round_usage={round_usage}, round_estimate={round_estimate})"
+                        )
+                        if _round < self.max_rounds:
+                            history.append(
+                                {
+                                    "role": "user",
+                                    "content": "(system: your previous response was empty. Please answer the question now, based on the information already retrieved.)",
+                                }
+                            )
+                            continue
+                        else:
+                            logging.warning(f"[ToolLoop] round={_round} still empty at max_rounds, falling back to graceful message")
+                            yield "抱歉，暫時無法產生回應，請重新提問一次。"
+                            yield total_tokens
+                            return
 
                     async def _exec_tool(tc):
                         name = tc.function.name

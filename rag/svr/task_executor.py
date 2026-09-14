@@ -481,16 +481,19 @@ async def build_chunks(task, progress_callback, on_chunking_start=None):
         chat_mdl = LLMBundle(task["tenant_id"], chat_model_config, lang=task["language"])
 
         async def doc_keyword_extraction(chat_mdl, d, topn):
-            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], "keywords", {"topn": topn})
+            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], f"keywords:{task["doc_id"]}", {"topn": topn})
             if not cached:
                 if has_canceled(task["id"]):
                     progress_callback(-1, msg="Task has been canceled.")
                     return
                 async with chat_limiter:
                     cached = await keyword_extraction(chat_mdl, d["content_with_weight"], topn)
-                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, "keywords", {"topn": topn})
+                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, f"keywords:{task["doc_id"]}", {"topn": topn})
             if cached:
-                d["important_kwd"] = [k for k in re.split(r"[,，;；、\r\n]+", cached) if k.strip()]
+                MAX_KWD_LEN = 512
+                kwds = [k.strip() for k in re.split(r"[,，;；、\r\n]+", cached) if k.strip()]
+                kwds = [k[:MAX_KWD_LEN] for k in kwds if len(k) <= MAX_KWD_LEN * 8]
+                d["important_kwd"] = kwds
                 d["important_tks"] = rag_tokenizer.tokenize(" ".join(d["important_kwd"]))
             return
 
@@ -518,16 +521,16 @@ async def build_chunks(task, progress_callback, on_chunking_start=None):
         chat_mdl = LLMBundle(task["tenant_id"], chat_model_config, lang=task["language"])
 
         async def doc_question_proposal(chat_mdl, d, topn):
-            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], "question", {"topn": topn})
+            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], f"question:{task["doc_id"]}", {"topn": topn})
             if not cached:
                 if has_canceled(task["id"]):
                     progress_callback(-1, msg="Task has been canceled.")
                     return
                 async with chat_limiter:
                     cached = await question_proposal(chat_mdl, d["content_with_weight"], topn)
-                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, "question", {"topn": topn})
+                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, f"question:{task["doc_id"]}", {"topn": topn})
             if cached:
-                d["question_kwd"] = cached.split("\n")
+                d["question_kwd"] = [q.encode("utf-8")[:2048].decode("utf-8", errors="ignore").strip() for q in cached.splitlines() if q.strip()]
                 d["question_tks"] = rag_tokenizer.tokenize("\n".join(d["question_kwd"]))
 
         tasks = []
@@ -571,14 +574,14 @@ async def build_chunks(task, progress_callback, on_chunking_start=None):
                 metadata_conf = metadata_conf + built_in_metadata
             else:
                 metadata_conf = built_in_metadata
-            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], "metadata", metadata_conf)
+            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], f"metadata:{task["doc_id"]}", metadata_conf)
             if not cached:
                 if has_canceled(task["id"]):
                     progress_callback(-1, msg="Task has been canceled.")
                     return
                 async with chat_limiter:
                     cached = await gen_metadata(chat_mdl, turn2jsonschema(metadata_conf), d["content_with_weight"])
-                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, "metadata", metadata_conf)
+                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, f"metadata:{task["doc_id"]}", metadata_conf)
             if cached:
                 d["metadata_obj"] = cached
 
@@ -638,7 +641,7 @@ async def build_chunks(task, progress_callback, on_chunking_start=None):
                 docs_to_tag.append(d)
 
         async def doc_content_tagging(chat_mdl, d, topn_tags):
-            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], all_tags, {"topn": topn_tags})
+            cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], all_tags, {"topn": topn_tags, "_doc_id": task["doc_id"]})
             if not cached:
                 if has_canceled(task["id"]):
                     progress_callback(-1, msg="Task has been canceled.")
@@ -657,7 +660,7 @@ async def build_chunks(task, progress_callback, on_chunking_start=None):
                 if cached:
                     cached = json.dumps(cached)
             if cached:
-                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, all_tags, {"topn": topn_tags})
+                set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, all_tags, {"topn": topn_tags, "_doc_id": task["doc_id"]})
                 d[TAG_FLD] = json.loads(cached)
 
         tasks = []

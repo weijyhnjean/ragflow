@@ -57,11 +57,19 @@ class LLMToolPluginCallSession(ToolCallSession):
             tools_map: Mapping from indexed tool name to tool object.
             callback: Callback invoked after each tool call.
             default_timeout: Timeout in seconds for a single tool call. ``None`` or
-                values below ``1`` fall back to ``10``.
+                values below ``1`` fall back to ``180``.
         """
         self.tools_map = tools_map
         self.callback = callback
-        self.default_timeout = 10 if default_timeout is None or default_timeout < 1 else float(default_timeout)
+        # Default raised from RAGFlow's original 10s: an MCP tool backed by a
+        # multi-step pipeline (text retrieval + vector search + Vision LLM
+        # analysis, as in multimodal-rag-gateway's search_multimodal) can
+        # legitimately take 30-60s+. The MCP server's own registered `timeout`
+        # field (set via POST /api/v1/mcp/servers) is only used for the
+        # tool-listing call at registration time, not here — there is currently
+        # no DSL-exposed way to configure this per-agent, so the shared default
+        # is raised instead.
+        self.default_timeout = 180 if default_timeout is None or default_timeout < 1 else float(default_timeout)
 
     def tool_call(self, name: str, arguments: dict[str, Any], timeout: float | int | None = None) -> Any:
         """Synchronous wrapper for :meth:`tool_call_async`."""

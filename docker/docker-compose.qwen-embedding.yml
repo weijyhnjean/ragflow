@@ -64,7 +64,7 @@ services:
       # rules bypass UFW for published ports, so binding to a single
       # internal, non-internet-routable IP is what actually keeps this off
       # the public internet, not the UFW "10.1.1.0/24 allow" rule alone.
-      - "10.1.1.10:8000:8000"
+      - "10.1.1.10:8002:8000"
     networks:
       - ragflow
     volumes:
