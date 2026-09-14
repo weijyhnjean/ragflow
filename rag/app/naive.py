@@ -1164,7 +1164,19 @@ def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, lang=
     is_english = lang.lower() == "english"  # is_english(cks)
     parser_config = kwargs.get("parser_config", {"chunk_token_num": 512, "delimiter": DEFAULT_DELIMITER, "layout_recognize": "DeepDOC", "analyze_hyperlink": True})
 
-    child_deli = (parser_config.get("children_delimiter") or "").encode("utf-8").decode("unicode_escape").encode("latin1").decode("utf-8")
+    raw_child_deli = parser_config.get("children_delimiter") or ""
+    try:
+        # The latin1 round-trip recovers real characters that were typed
+        # directly (e.g. a literal CJK delimiter) but got misread byte-by-byte
+        # as unicode_escape decoded their UTF-8 bytes.
+        child_deli = raw_child_deli.encode("utf-8").decode("unicode_escape").encode("latin1").decode("utf-8")
+    except UnicodeEncodeError:
+        # A literal \uXXXX escape sequence for a codepoint above U+00FF (e.g.
+        # CJK punctuation written as 。 rather than typed directly, as in
+        # this KB's default delimiter) decodes straight to the correct real
+        # character above - it can never round-trip through latin1, so use
+        # the unicode_escape result as-is instead of crashing the whole task.
+        child_deli = raw_child_deli.encode("utf-8").decode("unicode_escape")
     cust_child_deli = re.findall(r"`([^`]+)`", child_deli)
     child_deli = "|".join(re.sub(r"`([^`]+)`", "", child_deli))
     if cust_child_deli:
