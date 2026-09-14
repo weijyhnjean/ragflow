@@ -254,6 +254,42 @@ class TestParsePdf:
         assert data_arg.get("hybrid") == "docling-fast"
         assert data_arg.get("image_output") == "embedded"
 
+    def test_page_range_sent_for_sub_range(self):
+        p = _make_parser()
+        resp = self._mock_response(md_text="ok")
+
+        with mock.patch.object(p, "__images__"), mock.patch("requests.post", return_value=resp) as mock_post:
+            # from_page/to_page are 0-indexed, to_page exclusive (RAGFlow's
+            # task-splitting convention) -> page_ranges is 1-indexed inclusive.
+            p.parse_pdf(filepath="doc.pdf", binary=b"%PDF", from_page=4, to_page=6)
+
+        data_arg = mock_post.call_args.kwargs.get("data", {})
+        assert data_arg.get("page_ranges") == "5-6"
+
+    def test_page_range_omitted_for_whole_document(self):
+        p = _make_parser()
+        resp = self._mock_response(md_text="ok")
+
+        with mock.patch.object(p, "__images__"), mock.patch("requests.post", return_value=resp) as mock_post:
+            # Default from_page=0, to_page=MAXIMUM_PAGE_NUMBER: no sub-range
+            # was requested, so page_ranges must not be sent at all (some
+            # services may interpret an out-of-bounds upper page differently
+            # than "whole document").
+            p.parse_pdf(filepath="doc.pdf", binary=b"%PDF")
+
+        data_arg = mock_post.call_args.kwargs.get("data", {})
+        assert "page_ranges" not in data_arg
+
+    def test_page_range_from_page_zero_but_restricted_to_page(self):
+        p = _make_parser()
+        resp = self._mock_response(md_text="ok")
+
+        with mock.patch.object(p, "__images__"), mock.patch("requests.post", return_value=resp) as mock_post:
+            p.parse_pdf(filepath="doc.pdf", binary=b"%PDF", from_page=0, to_page=12)
+
+        data_arg = mock_post.call_args.kwargs.get("data", {})
+        assert data_arg.get("page_ranges") == "1-12"
+
     def test_optional_params_omitted_when_none(self):
         p = _make_parser()
         resp = self._mock_response(md_text="ok")

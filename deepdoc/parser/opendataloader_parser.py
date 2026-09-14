@@ -721,6 +721,8 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         hybrid: Optional[str] = None,
         image_output: Optional[str] = None,
         sanitize: Optional[bool] = None,
+        from_page: int = 0,
+        to_page: int = MAXIMUM_PAGE_NUMBER,
     ):
         self.outlines = extract_pdf_outlines(binary if binary is not None else filepath)
 
@@ -730,6 +732,14 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         # Render page images locally — used by _make_line_tag() and crop().
         # The image rendering stays on the RAGFlow host; only the Java conversion
         # runs inside the opendataloader service container.
+        #
+        # Deliberately NOT restricted to [from_page, to_page) even though this
+        # call may be for one page-range subtask of a larger split: elements
+        # returned by the /v1/convert/file page_ranges-restricted request below
+        # keep the PDF's true (absolute) page numbers (verified against the
+        # live service), and _make_line_tag()/crop() index self.page_images by
+        # that absolute bbox.page_no. Restricting the local render here would
+        # desync the two and crop the wrong page.
         try:
             if binary is not None:
                 src = BytesIO(binary) if isinstance(binary, (bytes, bytearray)) else binary
@@ -762,6 +772,17 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         # - files: PDF file (multipart/form-data)
         # - page_ranges: optional, e.g. "1-5"
         form_data: dict[str, str] = {"to_formats": '["json", "md"]'}
+        # RAGFlow splits large documents into multiple page-range tasks
+        # (from_page/to_page, 0-indexed, to_page exclusive). Without this,
+        # every task re-sent and re-OCR'd the WHOLE document instead of just
+        # its own slice - harmless for final chunk correctness (elements
+        # outside the slice are simply never referenced by this task) but
+        # wasteful (up to N* the remote OCR/table-analysis work for an
+        # N-way split). Only restrict when the caller actually asked for a
+        # sub-range; the common single-task case (from_page=0,
+        # to_page=MAXIMUM_PAGE_NUMBER) still converts the whole document.
+        if from_page > 0 or to_page < MAXIMUM_PAGE_NUMBER:
+            form_data["page_ranges"] = f"{from_page + 1}-{to_page}"
         if hybrid:
             form_data["hybrid"] = hybrid
         if image_output:

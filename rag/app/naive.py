@@ -437,6 +437,8 @@ def by_opendataloader(
                     binary=binary,
                     callback=callback,
                     parse_method=parse_method,
+                    from_page=from_page,
+                    to_page=to_page,
                     **parse_options,
                 )
                 return sections, tables, pdf_parser
