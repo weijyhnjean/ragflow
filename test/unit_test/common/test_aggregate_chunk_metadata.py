@@ -40,3 +40,16 @@ def test_merge_unions_with_existing_and_keeps_structured_fields():
     merged = merge_aggregated_metadata(existing, {"technology": ["MPLS", "bgp"]}, CONF)
     assert merged["technology"] == ["BGP", "MPLS"]
     assert merged["outline"] == [{"title": "Ch1", "depth": 0}]
+
+
+def test_min_ratio_and_placeholders_keep_doc_values_selective():
+    metas = [{"technology": "MPLS"}] * 18 + [{"technology": "BGP"}] + [{"technology": "None"}]
+    conf = CONF + [{"key": "platform", "type": "string", "enum": ["MX", "Not Specified"]}]
+    agg = aggregate_chunk_metadata(metas + [{"platform": "Not Specified"}], conf, min_ratio=0.05, drop_values=("None", "Not Specified"))
+    assert agg == {"technology": ["MPLS"]}
+
+
+def test_single_option_enum_is_exempt_from_min_ratio():
+    conf = [{"key": "vendor", "type": "string", "enum": ["Juniper"]}]
+    agg = aggregate_chunk_metadata([{"vendor": "Juniper"}] + [{}] * 99, conf, min_ratio=0.05)
+    assert agg == {"vendor": ["Juniper"]}

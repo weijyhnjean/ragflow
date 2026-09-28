@@ -316,7 +316,13 @@ def _parse_llm_metadata(meta):
     return meta if isinstance(meta, dict) else {}
 
 
-def aggregate_chunk_metadata(chunk_metas: list, metadata_conf: list | None, max_free_values: int = 30) -> dict:
+def aggregate_chunk_metadata(
+    chunk_metas: list,
+    metadata_conf: list | None,
+    max_free_values: int = 30,
+    min_ratio: float = 0.0,
+    drop_values: tuple = (),
+) -> dict:
     """Aggregate per-chunk LLM metadata into multi-valued document-level metadata.
 
     ``update_metadata_to`` replaces a string with the next string, so merging thousands of
@@ -324,7 +330,13 @@ def aggregate_chunk_metadata(chunk_metas: list, metadata_conf: list | None, max_
     string value is kept as a list, ordered by how many chunks produced it:
     fields with an ``enum`` keep only values from that list (canonical spelling); free-text
     fields are deduped case-insensitively and capped at ``max_free_values``.
+    ``min_ratio`` drops enum values produced by fewer than that share of chunks, and
+    Enums with a single option are exempt from ``min_ratio``.
+    ``drop_values`` (case-insensitive) drops placeholders such as "None" / "Not Specified",
+    so that document-level values stay selective enough to filter on.
     """
+    drop = {str(v).lower() for v in drop_values}
+    total = 0
     enums = {}
     for item in metadata_conf or []:
         if isinstance(item, dict) and item.get("key") and item.get("enum"):
@@ -333,14 +345,17 @@ def aggregate_chunk_metadata(chunk_metas: list, metadata_conf: list | None, max_
     counts: Dict[str, Dict[str, list]] = {}
     others = {}
     for raw in chunk_metas:
-        for k, v in _parse_llm_metadata(raw).items():
+        parsed = _parse_llm_metadata(raw)
+        if raw:
+            total += 1
+        for k, v in parsed.items():
             values = v if isinstance(v, list) else [v]
             if not all(isinstance(x, str) for x in values):
                 others.setdefault(k, v)
                 continue
             for x in values:
                 x = x.strip()
-                if not x:
+                if not x or x.lower() in drop:
                     continue
                 if k in enums:
                     x = enums[k].get(x.lower())
@@ -351,8 +366,15 @@ def aggregate_chunk_metadata(chunk_metas: list, metadata_conf: list | None, max_
 
     out = dict(others)
     for k, vals in counts.items():
-        ranked = [v for v, _ in sorted(vals.values(), key=lambda e: -e[1])]
-        out[k] = ranked if k in enums else ranked[:max_free_values]
+        ranked = sorted(vals.values(), key=lambda e: -e[1])
+        if k in enums:
+            # Single-option enums (e.g. vendor) are often simply omitted by the LLM; keep them if seen at all.
+            ratio = min_ratio if len(enums[k]) > 1 else 0.0
+            out[k] = [v for v, c in ranked if total and c / total >= ratio]
+        else:
+            out[k] = [v for v, _ in ranked][:max_free_values]
+        if not out[k]:
+            del out[k]
     return out
 
 
