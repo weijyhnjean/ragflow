@@ -305,6 +305,82 @@ def dedupe_list(values: list) -> list:
     return deduped
 
 
+def _parse_llm_metadata(meta):
+    if isinstance(meta, str):
+        if not meta or "**ERROR**" in meta:
+            return {}
+        try:
+            meta = json_repair.loads(meta)
+        except Exception:
+            return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def aggregate_chunk_metadata(chunk_metas: list, metadata_conf: list | None, max_free_values: int = 30) -> dict:
+    """Aggregate per-chunk LLM metadata into multi-valued document-level metadata.
+
+    ``update_metadata_to`` replaces a string with the next string, so merging thousands of
+    chunk results left each document with the value of a single, arbitrary chunk. Here every
+    string value is kept as a list, ordered by how many chunks produced it:
+    fields with an ``enum`` keep only values from that list (canonical spelling); free-text
+    fields are deduped case-insensitively and capped at ``max_free_values``.
+    """
+    enums = {}
+    for item in metadata_conf or []:
+        if isinstance(item, dict) and item.get("key") and item.get("enum"):
+            enums[item["key"]] = {str(e).lower(): e for e in item["enum"]}
+
+    counts: Dict[str, Dict[str, list]] = {}
+    others = {}
+    for raw in chunk_metas:
+        for k, v in _parse_llm_metadata(raw).items():
+            values = v if isinstance(v, list) else [v]
+            if not all(isinstance(x, str) for x in values):
+                others.setdefault(k, v)
+                continue
+            for x in values:
+                x = x.strip()
+                if not x:
+                    continue
+                if k in enums:
+                    x = enums[k].get(x.lower())
+                    if x is None:
+                        continue
+                entry = counts.setdefault(k, {}).setdefault(x.lower(), [x, 0])
+                entry[1] += 1
+
+    out = dict(others)
+    for k, vals in counts.items():
+        ranked = [v for v, _ in sorted(vals.values(), key=lambda e: -e[1])]
+        out[k] = ranked if k in enums else ranked[:max_free_values]
+    return out
+
+
+def merge_aggregated_metadata(existing: dict | None, new: dict, metadata_conf: list | None, max_free_values: int = 30) -> dict:
+    """Union ``new`` (from ``aggregate_chunk_metadata``) into a document's existing metadata.
+
+    Existing values come first so repeated merges (one per parsing sub-task) stay stable;
+    structured values such as ``outline`` are left untouched.
+    """
+    merged = dict(existing or {})
+    enum_keys = {item["key"] for item in metadata_conf or [] if isinstance(item, dict) and item.get("key") and item.get("enum")}
+    for k, v in new.items():
+        old = merged.get(k)
+        if old is None:
+            merged[k] = v
+            continue
+        old_list = [old] if isinstance(old, str) else old
+        if not isinstance(v, list) or not isinstance(old_list, list) or not all(isinstance(x, str) for x in old_list + v):
+            continue
+        seen, combined = set(), []
+        for x in old_list + v:
+            if x.lower() not in seen:
+                seen.add(x.lower())
+                combined.append(x)
+        merged[k] = combined if k in enum_keys else combined[:max_free_values]
+    return merged
+
+
 def update_metadata_to(metadata, meta):
     """Merge ``meta`` into ``metadata``.
 

@@ -43,7 +43,7 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
 from api.db.joint_services.memory_message_service import handle_save_to_memory_task
 from common.connection_utils import timeout
-from common.metadata_utils import turn2jsonschema, update_metadata_to
+from common.metadata_utils import aggregate_chunk_metadata, merge_aggregated_metadata, turn2jsonschema, update_metadata_to
 from rag.utils.base64_image import image2id
 from rag.utils.raptor_utils import (
     RAPTOR_TREE_BUILDER,
@@ -596,14 +596,13 @@ async def build_chunks(task, progress_callback, on_chunking_start=None):
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        metadata = {}
-        for doc in docs:
-            metadata = update_metadata_to(metadata, doc["metadata_obj"])
-            del doc["metadata_obj"]
+        metadata_conf = list(task["parser_config"].get("metadata") or []) if isinstance(task["parser_config"].get("metadata"), list) else []
+        metadata_conf += list(task["parser_config"].get("built_in_metadata") or [])
+        metadata = aggregate_chunk_metadata([doc.pop("metadata_obj", None) for doc in docs], metadata_conf)
         if metadata:
             existing_meta = DocMetadataService.get_document_metadata(task["doc_id"])
             existing_meta = existing_meta if isinstance(existing_meta, dict) else {}
-            metadata = update_metadata_to(metadata, existing_meta)
+            metadata = merge_aggregated_metadata(existing_meta, metadata, metadata_conf)
             ret = DocMetadataService.update_document_metadata(task["doc_id"], metadata)
             get_recording_context().save_func_return_value("DocMetadataService.update_document_metadata", ret)
         progress_callback(msg="Question generation {} chunks completed in {:.2f}s".format(len(docs), timer() - st))

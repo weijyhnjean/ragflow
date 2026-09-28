@@ -985,6 +985,10 @@ async def gen_metadata(chat_mdl, schema: dict, content: str):
     user_prompt = "Output: "
     _, msg = message_fit_in(form_message(system_prompt, user_prompt), chat_mdl.max_length)
     ans = await chat_mdl.async_chat(msg[0]["content"], msg[1:])
+    # Same as keyword_extraction/question_proposal: never let an LLM error string (e.g. quota
+    # exhausted) be cached and merged as if it were metadata.
+    if ans.find("**ERROR**") >= 0:
+        return ""
     return re.sub(r"^.*</think>", "", ans, flags=re.DOTALL)
 
 
