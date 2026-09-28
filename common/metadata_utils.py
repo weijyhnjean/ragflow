@@ -316,33 +316,28 @@ def _parse_llm_metadata(meta):
     return meta if isinstance(meta, dict) else {}
 
 
-def aggregate_chunk_metadata(
-    chunk_metas: list,
-    metadata_conf: list | None,
-    max_free_values: int = 30,
-    min_ratio: float = 0.0,
-    drop_values: tuple = (),
-) -> dict:
-    """Aggregate per-chunk LLM metadata into multi-valued document-level metadata.
-
-    ``update_metadata_to`` replaces a string with the next string, so merging thousands of
-    chunk results left each document with the value of a single, arbitrary chunk. Here every
-    string value is kept as a list, ordered by how many chunks produced it:
-    fields with an ``enum`` keep only values from that list (canonical spelling); free-text
-    fields are deduped case-insensitively and capped at ``max_free_values``.
-    ``min_ratio`` drops enum values produced by fewer than that share of chunks, and
-    Enums with a single option are exempt from ``min_ratio``.
-    ``drop_values`` (case-insensitive) drops placeholders such as "None" / "Not Specified",
-    so that document-level values stay selective enough to filter on.
-    """
-    drop = {str(v).lower() for v in drop_values}
-    total = 0
+def _metadata_enums(metadata_conf: list | None) -> dict:
     enums = {}
     for item in metadata_conf or []:
         if isinstance(item, dict) and item.get("key") and item.get("enum"):
             enums[item["key"]] = {str(e).lower(): e for e in item["enum"]}
+    return enums
 
-    counts: Dict[str, Dict[str, list]] = {}
+
+def count_chunk_metadata(chunk_metas: list, metadata_conf: list | None, drop_values: tuple = ()) -> tuple[int, dict, dict]:
+    """Count how many chunks produced each metadata value.
+
+    Returns ``(total_chunks, counts, others)`` where ``counts`` is
+    ``{key: {canonical_value: n}}``. Enum values are mapped to the enum's spelling (values
+    outside the enum are dropped); free-text values are merged case-insensitively under the
+    first spelling seen. ``drop_values`` (case-insensitive) removes placeholders such as
+    "None". ``others`` keeps non-string values (first one seen). LLM error strings are ignored.
+    """
+    drop = {str(v).lower() for v in drop_values}
+    enums = _metadata_enums(metadata_conf)
+    total = 0
+    counts: Dict[str, Dict[str, int]] = {}
+    spelling: Dict[str, Dict[str, str]] = {}
     others = {}
     for raw in chunk_metas:
         parsed = _parse_llm_metadata(raw)
@@ -361,20 +356,49 @@ def aggregate_chunk_metadata(
                     x = enums[k].get(x.lower())
                     if x is None:
                         continue
-                entry = counts.setdefault(k, {}).setdefault(x.lower(), [x, 0])
-                entry[1] += 1
+                x = spelling.setdefault(k, {}).setdefault(x.lower(), x)
+                counts.setdefault(k, {})[x] = counts.get(k, {}).get(x, 0) + 1
+    return total, counts, others
 
-    out = dict(others)
+
+def select_metadata_values(total: int, counts: dict, metadata_conf: list | None, max_free_values: int = 30, min_ratio: float = 0.0) -> dict:
+    """Turn value counts into document-level metadata lists ranked by frequency.
+
+    Enum values produced by fewer than ``min_ratio`` of the chunks are dropped, except for
+    single-option enums (e.g. vendor), which the LLM often simply omits. Free-text fields
+    keep their ``max_free_values`` most frequent values.
+    """
+    enums = _metadata_enums(metadata_conf)
+    out = {}
     for k, vals in counts.items():
-        ranked = sorted(vals.values(), key=lambda e: -e[1])
+        ranked = sorted(vals.items(), key=lambda e: -e[1])
         if k in enums:
-            # Single-option enums (e.g. vendor) are often simply omitted by the LLM; keep them if seen at all.
             ratio = min_ratio if len(enums[k]) > 1 else 0.0
-            out[k] = [v for v, c in ranked if total and c / total >= ratio]
+            picked = [v for v, c in ranked if total and c / total >= ratio]
         else:
-            out[k] = [v for v, _ in ranked][:max_free_values]
-        if not out[k]:
-            del out[k]
+            picked = [v for v, _ in ranked][:max_free_values]
+        if picked:
+            out[k] = picked
+    return out
+
+
+def aggregate_chunk_metadata(
+    chunk_metas: list,
+    metadata_conf: list | None,
+    max_free_values: int = 30,
+    min_ratio: float = 0.0,
+    drop_values: tuple = (),
+) -> dict:
+    """Aggregate per-chunk LLM metadata into multi-valued document-level metadata.
+
+    ``update_metadata_to`` replaces a string with the next string, so merging thousands of
+    chunk results left each document with the value of a single, arbitrary chunk. Here every
+    string value is kept, ranked by how many chunks produced it (see
+    ``count_chunk_metadata`` / ``select_metadata_values``).
+    """
+    total, counts, others = count_chunk_metadata(chunk_metas, metadata_conf, drop_values)
+    out = dict(others)
+    out.update(select_metadata_values(total, counts, metadata_conf, max_free_values, min_ratio))
     return out
 
 

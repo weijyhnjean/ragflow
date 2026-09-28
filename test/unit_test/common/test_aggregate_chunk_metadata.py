@@ -2,7 +2,7 @@
 #  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 #
 
-from common.metadata_utils import aggregate_chunk_metadata, merge_aggregated_metadata
+from common.metadata_utils import aggregate_chunk_metadata, count_chunk_metadata, merge_aggregated_metadata, select_metadata_values
 
 CONF = [
     {"key": "technology", "type": "string", "enum": ["BGP", "MPLS", "OSPF"]},
@@ -53,3 +53,15 @@ def test_single_option_enum_is_exempt_from_min_ratio():
     conf = [{"key": "vendor", "type": "string", "enum": ["Juniper"]}]
     agg = aggregate_chunk_metadata([{"vendor": "Juniper"}] + [{}] * 99, conf, min_ratio=0.05)
     assert agg == {"vendor": ["Juniper"]}
+
+
+def test_counts_from_sub_tasks_add_up_to_whole_document_selection():
+    # 2 sub-tasks: BGP is 2/20 overall (10%) although only 2/10 in the second one
+    a = [{"technology": "MPLS"}] * 10
+    b = [{"technology": "BGP"}] * 2 + [{"technology": "MPLS"}] * 8
+    ta, ca, _ = count_chunk_metadata(a, CONF)
+    tb, cb, _ = count_chunk_metadata(b, CONF)
+    total = ta + tb
+    counts = {"technology": {k: ca["technology"].get(k, 0) + cb["technology"].get(k, 0) for k in {"MPLS", "BGP"}}}
+    assert select_metadata_values(total, counts, CONF, min_ratio=0.15) == {"technology": ["MPLS"]}
+    assert select_metadata_values(total, counts, CONF, min_ratio=0.05) == {"technology": ["MPLS", "BGP"]}
