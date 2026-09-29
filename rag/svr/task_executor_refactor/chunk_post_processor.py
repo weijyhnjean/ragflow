@@ -40,6 +40,7 @@ from common.metadata_utils import turn2jsonschema, update_metadata_to
 from rag.graphrag.utils import get_llm_cache, get_tags_from_cache, set_llm_cache, set_tags_to_cache
 from rag.nlp import rag_tokenizer
 from rag.prompts.generator import content_tagging, gen_metadata, keyword_extraction, question_proposal
+from rag.svr.doc_metadata_accumulator import update_doc_metadata_from_chunks
 from rag.svr.task_executor_refactor.task_context import TaskContext
 
 
@@ -246,19 +247,12 @@ async def generate_metadata(docs: list[dict], ctx: TaskContext) -> None:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
 
-        metadata = {}
-        for doc in docs:
-            if "metadata_obj" in doc:
-                metadata = update_metadata_to(metadata, doc["metadata_obj"])
-                del doc["metadata_obj"]
-        if metadata:
-            existing_meta = DocMetadataService.get_document_metadata(ctx.doc_id)
-            existing_meta = existing_meta if isinstance(existing_meta, dict) else {}
-            metadata = update_metadata_to(metadata, existing_meta)
-            if ctx.write_interceptor:
-                ctx.write_interceptor.intercept("DocMetadataService.update_document_metadata")
-            else:
-                DocMetadataService.update_document_metadata(ctx.doc_id, metadata)
+        chunk_metas = [doc.pop("metadata_obj", None) for doc in docs]
+        if ctx.write_interceptor:
+            ctx.write_interceptor.intercept("DocMetadataService.update_document_metadata")
+        else:
+            conf = metadata_conf if isinstance(metadata_conf, list) else []
+            await asyncio.to_thread(update_doc_metadata_from_chunks, ctx.doc_id, chunk_metas, conf)
         ctx.progress_cb(msg=f"Metadata generation {len(docs)} chunks completed in {timer() - st:.2f}s")
 
 
