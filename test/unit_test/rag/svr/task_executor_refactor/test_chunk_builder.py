@@ -112,6 +112,23 @@ class TestRunChunking:
                 await run_chunking(mock_chunker, b"binary", ctx)
             ctx.progress_cb.assert_called()
 
+    @pytest.mark.asyncio
+    async def test_run_chunking_caps_parser_done_progress(self):
+        """A parser reporting 1.0 must not mark the task finished before enrichment/indexing."""
+        ctx = make_task_context()
+        mock_chunker = MagicMock()
+
+        async def fake_thread_pool_exec(fn, *args, **kwargs):
+            kwargs["callback"](1.0, "[OpenDataLoader] Done.")
+            kwargs["callback"](prog=1, msg="Finish parsing.")
+            kwargs["callback"](0.5, "halfway")
+            return []
+
+        with patch("rag.svr.task_executor_refactor.chunk_builder.thread_pool_exec", side_effect=fake_thread_pool_exec):
+            await run_chunking(mock_chunker, b"binary", ctx)
+        reported = [c.args[0] if c.args else c.kwargs.get("prog") for c in ctx.progress_cb.call_args_list]
+        assert reported == [0.99, 0.99, 0.5]
+
 
 class TestExtractOutline:
     """Tests for extract_outline function."""

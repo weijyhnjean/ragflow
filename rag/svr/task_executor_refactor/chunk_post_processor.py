@@ -41,6 +41,7 @@ from rag.graphrag.utils import get_llm_cache, get_tags_from_cache, set_llm_cache
 from rag.nlp import rag_tokenizer
 from rag.prompts.generator import content_tagging, gen_metadata, keyword_extraction, question_proposal
 from rag.svr.doc_metadata_accumulator import update_doc_metadata_from_chunks
+from rag.svr.task_executor_refactor.progress import cap_done_progress  # noqa: F401  (re-exported)
 from rag.svr.task_executor_refactor.task_context import TaskContext
 
 
@@ -467,26 +468,6 @@ def _resolve_ingestion_chat_llm_id(ctx) -> str:
 
 
 # ----- progress helper -----------------------------------------------
-
-
-def cap_done_progress(progress_cb: Callable) -> Callable:
-    """Wrap a progress callback so any ``prog >= 1`` gets clamped to
-    ``0.99`` — the final ``1.0`` is reserved for the caller who owns
-    the task's terminal state."""
-
-    def capped_progress(*args, **kwargs):
-        args = list(args)
-        if args:
-            prog = args[0]
-            if isinstance(prog, (int, float)) and not isinstance(prog, bool) and prog >= 1:
-                args[0] = 0.99
-        if "prog" in kwargs:
-            prog = kwargs["prog"]
-            if isinstance(prog, (int, float)) and not isinstance(prog, bool) and prog >= 1:
-                kwargs["prog"] = 0.99
-        return progress_cb(*args, **kwargs)
-
-    return capped_progress
 
 
 # ----- tree helpers --------------------------------------------------

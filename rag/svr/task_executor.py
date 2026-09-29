@@ -45,6 +45,7 @@ from api.db.joint_services.memory_message_service import handle_save_to_memory_t
 from common.connection_utils import timeout
 from common.metadata_utils import turn2jsonschema, update_metadata_to
 from rag.svr.doc_metadata_accumulator import update_doc_metadata_from_chunks
+from rag.svr.task_executor_refactor.progress import cap_done_progress
 from rag.utils.base64_image import image2id
 from rag.utils.raptor_utils import (
     RAPTOR_TREE_BUILDER,
@@ -396,7 +397,8 @@ async def build_chunks(task, progress_callback, on_chunking_start=None):
                 from_page=task["from_page"],
                 to_page=task["to_page"],
                 lang=task_language,
-                callback=progress_callback,
+                # parsers report 1.0 when parsing ends; the task is not done until indexing
+                callback=cap_done_progress(progress_callback),
                 kb_id=task["kb_id"],
                 parser_config=parser_config_for_chunk,
                 tenant_id=task["tenant_id"],

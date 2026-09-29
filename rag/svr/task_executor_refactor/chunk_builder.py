@@ -29,6 +29,7 @@ from typing import Dict, List
 from common.constants import ParserType
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
+from rag.svr.task_executor_refactor.progress import cap_done_progress
 from rag.svr.task_executor_refactor.task_context import TaskContext
 
 from api.db.services.doc_metadata_service import DocMetadataService
@@ -100,7 +101,10 @@ async def run_chunking(
                 from_page=ctx.from_page,
                 to_page=ctx.to_page,
                 lang=ctx.language,
-                callback=ctx.progress_cb,
+                # Parsers (OpenDataLoader, Docling, PaddleOCR, ...) report 1.0 when *parsing*
+                # finishes, but keywords/questions/metadata/embedding/indexing still follow;
+                # a task at 1.0 counts as finished, so cap it until "Task done".
+                callback=cap_done_progress(ctx.progress_cb),
                 kb_id=ctx.kb_id,
                 parser_config=parser_config,
                 tenant_id=ctx.tenant_id,
