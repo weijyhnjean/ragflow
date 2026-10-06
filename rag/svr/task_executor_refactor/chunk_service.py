@@ -238,7 +238,15 @@ class ChunkService:
             try:
                 d = copy.deepcopy(document)
                 d.update(chunk)
-                d["id"] = xxhash.xxh64((chunk["content_with_weight"] + str(d["doc_id"])).encode("utf-8", "surrogatepass")).hexdigest()
+                id_src = chunk["content_with_weight"] + str(d["doc_id"])
+                # Figure/table chunks often have an empty caption, so their content
+                # is just the shared neighbouring-text context: two figures on the
+                # same page hashed to the same id and the later one overwrote the
+                # earlier. Their position disambiguates them; text chunk ids are
+                # left unchanged.
+                if chunk.get("doc_type_kwd") in ("image", "table") and chunk.get("position_int"):
+                    id_src += str(chunk["position_int"])
+                d["id"] = xxhash.xxh64(id_src.encode("utf-8", "surrogatepass")).hexdigest()
                 d["create_time"] = str(datetime.now()).replace("T", " ")[:19]
                 d["create_timestamp_flt"] = datetime.now().timestamp()
 
