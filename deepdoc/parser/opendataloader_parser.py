@@ -51,6 +51,14 @@ class _BBox:
 _TEXT_TYPES = {"heading", "title", "paragraph", "text", "list", "list_item", "caption"}
 _TABLE_TYPES = {"table"}
 _IMAGE_TYPES = {"image", "picture", "figure"}
+
+# Pages are rendered at 72 dpi for coordinates; figure/table crops are cut from
+# a re-render at this zoom so diagrams stay legible (72 dpi left a full
+# architecture diagram at ~425x190 px).
+_FIGURE_ZOOM = int(os.environ.get("OPENDATALOADER_FIGURE_ZOOM", "3") or "3")
+# Picture elements smaller than this (in PDF points) on either side are logos
+# and header/footer icons, not figures; they are dropped.
+_MIN_FIGURE_PT = float(os.environ.get("OPENDATALOADER_MIN_FIGURE_PT", "60") or "60")
 _FORMULA_TYPES = {"formula", "equation"}
 
 # crop()'s citation-preview thumbnail pads a chunk's own bbox by a fixed
@@ -436,6 +444,9 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
     def __init__(self):
         self.logger = logging.getLogger(self.__class__.__name__)
         self.page_images: list[Image.Image] = []
+        self._pdf_bytes: bytes | None = None
+        self._page_zoomin = 1
+        self._hires_cache: dict[int, Image.Image] = {}
         self.page_from = 0
         self.page_to = 10_000
         self.outlines = []
@@ -474,6 +485,13 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
             with opener as pdf:
                 pages = pdf.pages[page_from:page_to]
                 self.page_images = [p.to_image(resolution=72 * zoomin, antialias=True).original for p in pages]
+            if bytes_io is not None:
+                self._pdf_bytes = bytes_io.getvalue()
+            else:
+                with open(fnm, "rb") as f:
+                    self._pdf_bytes = f.read()
+            self._page_zoomin = zoomin
+            self._hires_cache = {}
         except Exception as e:
             self.page_images = []
             self.logger.exception(e)
@@ -615,12 +633,34 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         y0 = max(0.0, min(float(H - bbox.y1), H - 1))
         x1 = max(x0 + 1.0, min(float(bbox.x1), W))
         y1 = max(y0 + 1.0, min(float(H - bbox.y0), H))
+        # Figure/table crops are what users and the vision LLM actually look
+        # at, so cut them from a FIGURE_ZOOM render of the page rather than the
+        # 72-dpi one used for coordinates; positions stay in page-image space.
+        src_img, scale = self._hires_page(idx, page_img)
         try:
-            crop = page_img.crop((int(x0), int(y0), int(x1), int(y1))).convert("RGB")
+            crop = src_img.crop((int(x0 * scale), int(y0 * scale), int(x1 * scale), int(y1 * scale))).convert("RGB")
         except Exception:
             return None, ""
         pos = (bbox.page_no - 1 if bbox.page_no > 0 else 0, x0, x1, y0, y1)
         return crop, [pos]
+
+    def _hires_page(self, idx: int, page_img: Image.Image) -> tuple[Image.Image, float]:
+        zoom = max(_FIGURE_ZOOM, getattr(self, "_page_zoomin", 1))
+        pdf_bytes = getattr(self, "_pdf_bytes", None)
+        if zoom <= getattr(self, "_page_zoomin", 1) or not pdf_bytes:
+            return page_img, 1.0
+        cache = self._hires_cache
+        if idx not in cache:
+            try:
+                with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
+                    hires = pdf.pages[self.page_from + idx].to_image(resolution=72 * zoom, antialias=True).original
+            except Exception as e:
+                self.logger.warning(f"[OpenDataLoader] high-res render of page {idx + 1} failed, using page image: {e}")
+                return page_img, 1.0
+            cache.clear()  # pictures arrive in page order; one page at a time bounds memory
+            cache[idx] = hires
+        hires = cache[idx]
+        return hires, hires.size[0] / page_img.size[0]
 
     def _classify(self, el_type: str) -> str:
         t = (el_type or "").lower()
@@ -680,6 +720,8 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         if raw_type in _IMAGE_TYPES:
             img = None
             positions = ""
+            if bbox and min(abs(bbox.x1 - bbox.x0), abs(bbox.y1 - bbox.y0)) < _MIN_FIGURE_PT:
+                return  # logos and header/footer icons, not figures
             if bbox:
                 img, positions = self._cropout_region(bbox)
             caption = _element_text(node)
