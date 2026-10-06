@@ -427,8 +427,15 @@ def _extract_docling_prov(item: dict, page_heights: dict[int, float] | None = No
     bottom_from_top = _as_float(bbox.get("b"))
     if any(v is None for v in (left, top_from_top, right, bottom_from_top)):
         return None, None
-    # Docling uses top-left origin (t = distance from top of page).
-    # Convert to bottom-left origin using page height when available.
+    # Docling reports each bbox's origin. docling-fast emits BOTTOMLEFT for
+    # texts, tables and pictures alike; flipping those as if they were TOPLEFT
+    # mirrored every element vertically (a figure in the top half of a page was
+    # cropped from the bottom half). Only TOPLEFT boxes need the flip.
+    origin = str(bbox.get("coord_origin") or "TOPLEFT").upper()
+    if origin == "BOTTOMLEFT":
+        return int(page_no), [left, min(top_from_top, bottom_from_top), right, max(top_from_top, bottom_from_top)]
+    # TOPLEFT: t = distance from the top of the page. Convert to bottom-left
+    # origin using the page height when available.
     page_height = page_heights.get(int(page_no))
     if page_height is not None:
         bottom_to_bottom = page_height - bottom_from_top
