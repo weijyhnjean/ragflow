@@ -528,6 +528,19 @@ class TestExtractDoclingProv:
         assert _mod._extract_docling_prov(item, {1: 842.0}) == (None, None)
 
 
+class TestNormalizeDoclingTables:
+    """DoclingDocument keeps a table's grid under item["data"], not at the top level."""
+
+    def test_table_cells_read_from_nested_data(self):
+        cell = {"text": "MG-3855", "row_span": 1, "col_span": 1, "start_row_offset_idx": 0, "start_col_offset_idx": 0}
+        doc = {"tables": [{"prov": [{"page_no": 7, "bbox": {"l": 0, "t": 10, "r": 10, "b": 0}}], "data": {"table_cells": [cell], "num_rows": 1, "num_cols": 1}}]}
+
+        (table,) = [e for e in _mod._normalize_docling_response(doc, {}) if e["type"] == "table"]
+
+        assert table["num_rows"] == 1 and table["num_cols"] == 1
+        assert _mod._table_html(table) == "<table><tr><td>MG-3855</td></tr></table>"
+
+
 # ---------------------------------------------------------------------------
 # _element_html — table HTML rebuild with row_span/col_span and escaping
 # ---------------------------------------------------------------------------

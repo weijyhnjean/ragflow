@@ -365,7 +365,15 @@ def _normalize_docling_response(doc: dict, page_heights: dict[int, float] | None
             continue
         el_type = "table"
         page_no, bbox_arr = _extract_docling_prov(item, page_heights)
-        el: dict[str, Any] = {"type": el_type, "table_cells": item.get("table_cells", []), "num_rows": item.get("num_rows", 0), "num_cols": item.get("num_cols", 0)}
+        # DoclingDocument nests the grid under item["data"]; reading only the
+        # top level left every table with no cells, so its text was lost.
+        data = item.get("data") if isinstance(item.get("data"), dict) else {}
+        el: dict[str, Any] = {
+            "type": el_type,
+            "table_cells": item.get("table_cells") or data.get("table_cells") or [],
+            "num_rows": item.get("num_rows") or data.get("num_rows") or 0,
+            "num_cols": item.get("num_cols") or data.get("num_cols") or 0,
+        }
         if page_no is not None:
             el["page_number"] = page_no
         if bbox_arr is not None:
