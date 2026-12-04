@@ -70,7 +70,7 @@ services:
     container_name: opendataloader-hybrid
     profiles:
       - hybrid
-    restart: "no"
+    restart: unless-stopped
     # --device cpu: image's own default (Dockerfile CMD). Deliberately
     # NOT cuda on this host — see the 2026-08-10 note above.
     command:
