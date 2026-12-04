@@ -344,6 +344,13 @@ async def run_structure_compile_over_batches(
         flush_sequence += 1
         sequence = flush_sequence - 1
         timing_context = f"{doc_id}:{template_id}:flush-{flush_sequence}"
+        _kinds = {"entity": 0, "relation": 0, "other": 0}
+        for _d in docs:
+            _kinds[_d.get("knowledge_graph_kwd") if _d.get("knowledge_graph_kwd") in _kinds else "other"] += 1
+        logging.info(
+            "DIAG _flush: doc=%s template=%s flush_seq=%s going into merge_compiled_structures docs=%s entity=%s relation=%s other=%s",
+            doc_id, template_id, flush_sequence, len(docs), _kinds["entity"], _kinds["relation"], _kinds["other"],
+        )
 
         async def _run_flush() -> None:
             nonlocal next_doc_storage_sequence
@@ -396,6 +403,10 @@ async def run_structure_compile_over_batches(
                     if not doc_storage_acquired:
                         await _wait_for_doc_storage()
                     await _release_doc_storage()
+            logging.info(
+                "DIAG _run_flush: doc=%s template=%s flush_seq=%s merge_compiled_structures returned info=%s",
+                doc_id, template_id, sequence, info,
+            )
             if isinstance(info, dict):
                 agg = agg_infos[template_id]
                 for k in ("inserted", "updated", "duplicates_dropped"):
@@ -432,6 +443,13 @@ async def run_structure_compile_over_batches(
 
     async def _commit_result(batch_no: int, batch_len: int, template_id: str, docs: list[dict]) -> None:
         if docs:
+            _kinds = {"entity": 0, "relation": 0, "other": 0}
+            for _d in docs:
+                _kinds[_d.get("knowledge_graph_kwd") if _d.get("knowledge_graph_kwd") in _kinds else "other"] += 1
+            logging.info(
+                "DIAG _commit_result: doc=%s template=%s batch=%s commit docs=%s entity=%s relation=%s other=%s",
+                doc_id, template_id, batch_no, len(docs), _kinds["entity"], _kinds["relation"], _kinds["other"],
+            )
             accumulators[template_id].extend(docs)
         rechunked_chunks = getattr(docs, "rechunked_chunks", None)
         if rechunked_chunks:

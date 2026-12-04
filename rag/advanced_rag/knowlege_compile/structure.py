@@ -1967,6 +1967,18 @@ async def _struct_doc_storage_dedup_batch(
             groups[old_id] = (old_doc, [])
         groups[old_id][1].append(doc)
 
+    def _diag_kinds2(_docs):
+        _k = {"entity": 0, "relation": 0, "other": 0}
+        for _d in _docs:
+            _k[_d.get("knowledge_graph_kwd") if _d.get("knowledge_graph_kwd") in _k else "other"] += 1
+        return _k
+
+    _grouped_incoming = [d for _old_doc, _incoming in groups.values() for d in _incoming]
+    logging.info(
+        "DIAG _struct_doc_storage_dedup_batch: timing_context=%s total_docs=%s -> inserts(no KNN match)=%s kinds=%s | knn_matched(candidates for merge)=%s kinds=%s",
+        timing_context, len(docs), len(inserts), _diag_kinds2(inserts), len(_grouped_incoming), _diag_kinds2(_grouped_incoming),
+    )
+
     # Stage 1 is deliberately read-only: every decision for an old_id uses
     # the same KNN snapshot.  This lets sub-batches of one large group run in
     # parallel without one completed request changing the input of another.
@@ -2118,6 +2130,10 @@ async def _struct_doc_storage_dedup_batch(
 
     updated_jobs = [job for job in merged_jobs if job.get("rebuilt")]
     writes = inserts + [job["rebuilt"] for job in updated_jobs]
+    logging.info(
+        "DIAG _struct_doc_storage_dedup_batch: timing_context=%s merged_jobs=%s updated_jobs(rebuilt)=%s writes(inserts+updated)=%s kinds=%s",
+        timing_context, len(merged_jobs), len(updated_jobs), len(writes), _diag_kinds2(writes),
+    )
     inserted = 0
     updated = 0
     successful_entity_aliases: dict[str, str] = {}
@@ -2227,6 +2243,10 @@ async def _struct_doc_storage_dedup_batch(
             if vector is not None:
                 rewritten = _struct_rebuild_doc_storage_doc(job["payload"], job["old_doc"], vector, job["chunk_ids"], preserve_id=True)
                 await thread_pool_exec(settings.docStoreConn.insert, [rewritten], index, kb_id)
+    logging.info(
+        "DIAG _struct_doc_storage_dedup_batch: timing_context=%s FINAL inserted=%s updated=%s existing_relation_updates=%s",
+        timing_context, inserted, updated, existing_relation_updates,
+    )
     return inserted, updated + existing_relation_updates
 
 
@@ -3297,6 +3317,14 @@ async def merge_compiled_structures(
     if not docs:
         return {"inserted": 0, "updated": 0, "duplicates_dropped": 0}
 
+    def _diag_kinds(_docs):
+        _k = {"entity": 0, "relation": 0, "other": 0}
+        for _d in _docs:
+            _k[_d.get("knowledge_graph_kwd") if _d.get("knowledge_graph_kwd") in _k else "other"] += 1
+        return _k
+
+    logging.info("DIAG merge_compiled_structures: entry timing_context=%s docs=%s kinds=%s merge_scope=%s", timing_context, len(docs), _diag_kinds(docs), merge_scope)
+
     if callable(cancel_check) and cancel_check():
         raise TaskCanceledException("Task was cancelled before local dedup")
     deduped, dropped = await _struct_local_dedup_parallel(
@@ -3306,6 +3334,7 @@ async def merge_compiled_structures(
         similarity_threshold,
         timing_context=timing_context,
     )
+    logging.info("DIAG merge_compiled_structures: after local dedup timing_context=%s deduped=%s dropped=%s kinds=%s", timing_context, len(deduped), dropped, _diag_kinds(deduped))
 
     if callable(cancel_check) and cancel_check():
         raise TaskCanceledException("Task was cancelled after local dedup")
