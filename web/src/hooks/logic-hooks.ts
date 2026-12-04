@@ -390,6 +390,9 @@ export const useSendMessageWithSse = () => {
                     return {
                       ...d,
                       answer: newAnswer,
+                      // Audio arrives only on some chunks; keep the latest segment so a
+                      // text-only chunk batched into the same render does not drop it.
+                      audio_binary: d.audio_binary || prev.audio_binary,
                       conversationId: body?.session_id ?? body?.conversation_id,
                       chatBoxId: body.chatBoxId,
                     };
