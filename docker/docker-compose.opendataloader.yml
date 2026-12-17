@@ -10,7 +10,7 @@
 # RAGFlow containers that are also attached to it.
 services:
   opendataloader-api:
-    image: local/opendataloader-api:2.4.7
+    image: local/opendataloader-api:2.4.7-tablehtml
     container_name: opendataloader-api
     restart: unless-stopped
     expose:
@@ -31,6 +31,9 @@ services:
       - HYBRID_TIMEOUT_MS=${ODL_HYBRID_TIMEOUT_MS:-540000}
       - ODL_MIN_IMAGE_AREA_RATIO=${ODL_MIN_IMAGE_AREA_RATIO:-0.003}
       - ODL_MAX_IMAGE_AREA_RATIO=${ODL_MAX_IMAGE_AREA_RATIO:-0.55}
+      # RAGFlow v1's Go ODL parser only understands tables with an `html`
+      # field (infiniflow/ragflow#23220); render ODL table rows as HTML.
+      - ODL_TABLE_HTML=${ODL_TABLE_HTML:-true}
     volumes:
       - /opt/rag-stack/data/temporary/opendataloader:/data/tmp
     healthcheck:
